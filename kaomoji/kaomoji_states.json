@@ -1,0 +1,112 @@
+{
+  "meta": {
+    "version": 3,
+    "created": "2026-10-21",
+    "note": "Activity-based kaomoji indicator. v3 = cohesion redesign: every state is ONE base face; frames only change the mouth or add/remove a small effect (sweat ;, dots ・・・, pen φ, speed lines ≡≡, zzz). Transitions are single small frames that share glyphs with both adjacent states; pairs without a cut switch directly.",
+    "cycle_rule": "frames wrap around; index resets to 0 on state entry",
+    "transition_playback": "at most ONE match-cut frame at ~250ms, then the new state cycle starts at index 0"
+  },
+  "states": {
+    "thinking": {
+      "speed_ms": 1000,
+      "base_face": "(￣ω￣)",
+      "frames": [
+        "(￣ω￣) ・・・",
+        "(￣～￣)",
+        "(￣ω￣;)",
+        "(￣_￣)"
+      ]
+    },
+    "reading": {
+      "speed_ms": 1500,
+      "base_face": "(・_・)",
+      "frames": [
+        "(・_・)",
+        "(・ω・)",
+        "(・_・;)",
+        "(・_・) ・・・"
+      ]
+    },
+    "tool_use": {
+      "speed_ms": 600,
+      "base_face": "( -_-)",
+      "frames": [
+        "( -_-)ノ",
+        "≡≡( -_-)ノ",
+        "( -_-) ・・・"
+      ]
+    },
+    "generating": {
+      "speed_ms": 1200,
+      "base_face": "(・∀・)",
+      "frames": [
+        "__φ(・∀・)",
+        "__φ(・∀・*)",
+        "(・∀・)♪"
+      ]
+    },
+    "success": {
+      "speed_ms": 200,
+      "one_shot": true,
+      "frames": [
+        "ヽ(´▽｀)/",
+        "d=(^o^)=b"
+      ],
+      "hold_last_ms": 1500
+    },
+    "error": {
+      "speed_ms": 700,
+      "base_face": "(＞＜)",
+      "frames": [
+        "(＞＜)",
+        "(；＞＜)",
+        "(＞＜) ・・・"
+      ]
+    },
+    "idle": {
+      "speed_ms": 2500,
+      "base_face": "(。-_-。)",
+      "frames": [
+        "(。-_-。)",
+        "(。-_-。) z",
+        "(。-_-。) zzZ"
+      ]
+    },
+    "confused": {
+      "speed_ms": 1000,
+      "base_face": "(⊙_⊙)",
+      "frames": [
+        "(⊙_⊙)?",
+        "(；⊙_⊙)?",
+        "(⊙_⊙) ・・・"
+      ]
+    }
+  },
+  "transitions": {
+    "note": "Single small match-cut frames only (v3: entry poses removed, big decorative frames removed). A cut shares a glyph with BOTH adjacent states so the swap reads as continuous motion. State pairs with no listed cut switch directly — the adjacent cycle frames already bridge them (e.g. error ends on dots, thinking starts on dots).",
+    "match_cuts": [
+      { "from": "thinking",   "to": "tool_use",   "frames": ["(￣ω￣)ノ"],        "why": "the thinking face simply grows an arm" },
+      { "from": "thinking",   "to": "reading",    "frames": ["(・ω・)"],          "why": "eyes flatten to dots, ω mouth carries over (works both directions)" },
+      { "from": "thinking",   "to": "generating", "frames": ["__φ(￣ω￣)"],       "why": "pen appears on the thinking face" },
+      { "from": "thinking",   "to": "confused",   "frames": ["(￣ω￣)?"],         "why": "question mark pops in" },
+
+      { "from": "reading",    "to": "tool_use",   "frames": ["(・_・)ノ"],        "why": "the scanning face simply grows an arm" },
+      { "from": "reading",    "to": "confused",   "frames": ["(・_・)?"],         "why": "question mark pops in on the scan" },
+      { "from": "reading",    "to": "generating", "frames": ["__φ(・_・)"],       "why": "pen appears under the scanning face" },
+
+      { "from": "tool_use",   "to": "thinking",   "frames": ["( -_-) ・・・"],     "why": "arm retracts, dots = processing the result (dots carry into thinking's first frame)" },
+      { "from": "tool_use",   "to": "generating", "frames": ["__φ( -_-)"],        "why": "the hand picks up the pen" },
+      { "from": "tool_use",   "to": "error",      "frames": ["(；-_-)"],          "why": "sweat drop pops in = 'that didn't work'" },
+
+      { "from": "generating", "to": "thinking",   "frames": ["(・∀・) ・・・"],    "why": "pen pauses, dots = reconsidering (dots carry into thinking)" },
+      { "from": "generating", "to": "error",      "frames": ["__φ(＞＜)"],        "why": "scribbling in frustration — pen stays, face crumples" },
+
+      { "from": "error",      "to": "confused",   "frames": ["(＞＜)?"],          "why": "question mark on the frustrated face = 'why?'" },
+      { "from": "error",      "to": "tool_use",   "frames": ["(；-_-)ノ"],        "why": "sweat + arm extends = trying again" }
+    ],
+    "blink_micro": {
+      "note": "Closed-eye blink inserted periodically on the success hold so the face stays alive.",
+      "d=(^o^)=b":   "d=(^-^)=b"
+    }
+  }
+}

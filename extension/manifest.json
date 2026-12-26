@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Hapi Chrome Bridge",
+  "version": "0.9.106",
+  "description": "Lean agent bridge: attach any tab you choose, let the local Hermes agent read and drive it with TRUSTED input (chrome.debugger, like Claude in Chrome). Token auth, local WebSocket only \u2014 traffic stays on your LAN. No <all_urls>, no third-party code.",
+  "minimum_chrome_version": "110",
+  "options_page": "options.html",
+  "commands": {
+    "toggle-panel": {
+      "description": "Toggle Hapi side panel (Phase 5 slice D)"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Hapi Chrome Bridge",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "offscreen",
+    "alarms",
+    "debugger",
+    "windows",
+    "notifications",
+    "sidePanel"
+  ],
+  "side_panel": {
+    "default_path": "panel.html"
+  }
+}

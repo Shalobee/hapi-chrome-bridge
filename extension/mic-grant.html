@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Hapi — allow microphone</title>
+<!-- v0.9.79 STT bootstrap (deterministic). Chrome does NOT reliably show a getUserMedia prompt for a
+     chrome-extension:// origin, and the side panel can't show one at all. So we send the user to the
+     extension's OWN microphone site-setting (chrome://settings/content/siteDetails?site=chrome-extension://<id>/)
+     and set Microphone = Allow. The permission then binds to this origin and the panel's 🎤 works. -->
+<style>
+  body { font: 15px/1.55 system-ui, sans-serif; background: #14161c; color: #e8eaf0; margin: 0; padding: 32px; }
+  .wrap { max-width: 620px; }
+  h1 { font-size: 19px; margin: 0 0 12px; }
+  p { color: #b8c0cc; }
+  ol { color: #b8c0cc; padding-left: 20px; }
+  li { margin: 6px 0; }
+  #msg { margin: 16px 0; padding: 12px 14px; border-radius: 8px; background: #1c202a; font-weight: 600; }
+  #msg.ok { color: #7ee0a0; background: #15251c; }
+  button { margin: 6px 8px 6px 0; padding: 10px 16px; border-radius: 7px; border: 1px solid #2c313c; background: #2c5cff; color: #fff; cursor: pointer; font-size: 14px; }
+  button.ghost { background: #232838; color: #e8eaf0; }
+  .id { margin-top: 18px; font-size: 12px; color: #6b7480; }
+  code { background: #1c202a; padding: 1px 6px; border-radius: 4px; font-family: ui-monospace, monospace; }
+</style>
+<div class="wrap">
+  <h1>🎤 Hapi needs microphone access</h1>
+  <p>Chrome won't pop the microphone prompt for the side panel or an extension page, so grant it once, directly:</p>
+  <ol>
+    <li>Click <b>Open microphone setting</b> below.</li>
+    <li>Set <b>Microphone → Allow</b>.</li>
+    <li>Come back here — it confirms automatically, then click <b>🎤 in the side panel</b>.</li>
+  </ol>
+  <div id="msg">Checking…</div>
+  <button id="open">Open microphone setting →</button>
+  <button id="retry" class="ghost">Re-check</button>
+  <p class="id">Extension ID: <code id="extid"></code></p>
+</div>
+<script src="mic-grant.js"></script>

@@ -1,0 +1,87 @@
+# Hapi Chrome Bridge — turn backend definition: CLAUDE CODE (2026-10-25, v0.9.58)
+#
+# Third agent in the bridge (hermes=1st, opencode=2nd), deliberately standalone: an ONLINE brain.
+# Turns run in Anthropic's cloud via the Claude Code CLI under a Claude subscription — no LM
+# Studio involvement at all. `cloud: true` marks that for the UI (☁ next to the name in the panel
+# picker + popup attach menu); local agents stay unmarked.
+#
+# Auth is one-time and interactive: `claude auth login --claudeai` prints a URL to approve in any
+# browser signed into the Claude subscription; credentials persist under ~/.claude/. An unauthed
+# turn does NOT die silent — the CLI's own "Not logged in · Please run /login" text surfaces as
+# the panel reply (T37 pins the exact envelope).
+#
+# Probes (2026-10-25, v2.1.310): P1 stream-json envelope ✓ (system/init → assistant blocks →
+# user tool_result blocks → terminal result with cost) · P2 `--session-id <uuid>` pin for new
+# sessions + `--resume <sid>` continuity ✓ · P3 `-p` REQUIRES `--verbose` with stream-json ✓.
+# Known limitation: text arrives per assistant message, not token-by-token — panel replies appear
+# in chunks (same class of limitation as opencode; --include-partial-messages is a follow-up).
+
+name: claude
+kind: cli
+binary: python3
+command:                                    # argv for one turn; the runner owns session/model/permission flags
+  - "bridge/claude_turn_runner.py"
+  - "--session"
+  - "{session}"
+  - "--prompt"
+  - "{prompt}"
+source_tag: claude                          # mirror-store filter (all rows in the mirror are bridge-owned)
+cloud: true                                 # v0.9.58: online agent — ☁ in panel picker + popup menu
+
+frames: []                                 # kaomoji is Hermes-only (the user's call, 2026-11-08) — panel falls back to pulsing dots + verbs for this agent
+frame_tick_ms: 2500
+
+stream:
+  line_format: json                         # runner emits hermes stream-json shapes (normalized)
+  rules:                                    # identical to backends/hermes.yaml — zero relay changes
+    - when: {type: tool_use}
+      emits:
+        - {kind: status, map: {phase: "$tool", tool: name}}
+        - {kind: tool_start, map: {tool: name, brief: "input|json[:160]"}}
+    - when: {type: tool_result, is_error: true}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: true, output: "output[:200]"}}
+    - when: {type: tool_result}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: false, output: ""}}
+    - when: {type: text}
+      emits:
+        - {kind: text, map: {delta: text}}
+    - when: {type: result}
+      emits:
+        - {kind: done, map: {final_text: text, session_id: session_id}}       # terminal → stop reading
+
+sessions:                                   # bridge-owned MIRROR of claude sessions (claude's own store is JSONL under ~/.claude/projects/)
+  kind: sqlite
+  path: "~/.config/claude-hapi/sessions.db"
+  table: sessions
+  queries:
+    list: "SELECT id, title FROM sessions WHERE source=? AND archived=0 ORDER BY rowid DESC LIMIT 30"   # [source_tag]
+    find_by_title: "SELECT id FROM sessions WHERE title=? AND archived=0 LIMIT 1"                       # [name]
+    history: "SELECT role, content, timestamp FROM messages WHERE session_id=? ORDER BY rowid DESC LIMIT ?"   # [sid, limit]
+    rename: "UPDATE sessions SET title=? WHERE id=? AND archived=0"                                     # [new_title, sid]; ok iff rowcount>0
+    archive_hide: "UPDATE sessions SET archived = 1, auto_archived = 0, title = ? WHERE id=? AND archived=0"   # [title, sid]
+    archive_hide_fallback: "UPDATE sessions SET archived = 1, title = ? WHERE id=? AND archived=0"
+  archive_hide_title: "{name} (deleted)"
+
+models:                                      # v0.9.76: model picker for the subscription's models (probed 2026-11-16, claude 2.1.310)
+  model_flag: "--model"                      # runner forwards to `claude --model <id>`; aliases also resolve (sonnet → claude-sonnet-5-5)
+  # v0.9.77: thinking/effort level → `--effort <level>` (Claude Code 2.1.310). INDEPENDENT of the
+  # model pick — one effort per session, like Claude's own UI (a separate "Effort" group). No panel
+  # pick = no flag = the model's own default (Medium). Values are the CLI's, NOT the UI labels: the
+  # picker shows "Extra" but the flag takes `xhigh`. `max` = max thinking (CLI warns "4x usage").
+  # 5.5 models are always adaptive — effort scales the budget; it can't switch thinking fully off.
+  effort_flag: "--effort"
+  effort:
+    - { value: low,    label: Low }
+    - { value: medium, label: Medium }
+    - { value: high,   label: High }
+    - { value: xhigh,  label: Extra }
+    - { value: max,    label: Max,  note: "4x usage" }
+  sources:
+    # static: no list command exists for the claude CLI — exact slugs, all probe-verified to run
+    # headless on this subscription (2026-11-16, claude 2.1.310). A bad slug fails LOUDLY
+    # ("Model 'x' not found"), never silent. haiku added after field review (cheap tier).
+    # (No config_file on purpose: "(default)" row = no flag = the plan's own default, which is
+    # claude-opus-5-5 on this account — byte-exact current behavior.)
+    - {provider: claude, label: "Claude (subscription)", static: ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"]}

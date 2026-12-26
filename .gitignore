@@ -1,0 +1,12 @@
+bundles/
+.env
+.hapi_token
+out/
+__pycache__/
+.pytest_cache/
+*.pyc
+PROGRESS.md
+HANDOFF.md
+.hapi_runs/
+*.log
+stderr*

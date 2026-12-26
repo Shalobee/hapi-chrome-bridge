@@ -1,0 +1,19 @@
+# Button art v0.9.37 — generation recipe (reproducible)
+
+Model: nano_banana_pro, aspect_ratio 21:9, resolution 2k (output 3168x1344)
+Engine: Higgsfield CLI (`higgsfield generate create nano_banana_pro --prompt "..." --aspect_ratio 21:9 --resolution 2k --wait --json`)
+
+## Prompt (take #1, approved by the user 2026-10-22 — multi-color)
+Flat vector icon sheet: exactly five circular app buttons in a single horizontal row, evenly spaced with equal gaps, all circles identical size, vertically centered, on a solid dark charcoal background (#16181d). Each button is a perfect circle filled with its own color and containing one bold white symbol centered inside. Left to right: (1) soft teal circle with a friendly minimal robot face made of two round dot eyes and a small straight smile; (2) vivid blue circle with a bold upward arrow; (3) dark maroon red circle with a bold square; (4) amber orange circle with a steering wheel symbol; (5) purple circle with three stacked horizontal bars. Minimal flat design, crisp edges, high contrast, no text, no gradients, no shadows, no extra elements.
+
+## Face order (left to right) — MUST match extension/icons/act_*.png
+1 idle  = teal robot face      -> act_idle.png
+2 send  = blue up-arrow        -> act_send.png
+3 stop  = maroon square        -> act_stop.png
+4 steer = amber steering wheel -> act_steer.png
+5 queue = purple stacked bars  -> act_queue.png
+
+## Iteration notes
+- Same-color variant (the user's original instinct, deferred): regenerate with the same prompt but all five circles one color; re-run crop_sheet.py; swap the 5 PNGs in extension/icons/. No code changes needed.
+- Crop: python3 crop_sheet.py <sheet.png> — column-projection circle detection, saves act_<face>_full.png + 120px act_<face>.png next to it. Verify count==5 before trusting output (script asserts).
+- Sheet verified with vision_analyze before cropping (count/row/symbols/extras) — do the same for new takes.

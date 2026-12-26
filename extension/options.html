@@ -1,0 +1,256 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hapi Chrome Bridge — Settings</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: #0f1216; color: #e8eaf0; display: flex; min-height: 100vh; }
+
+  /* Claude-style left rail (Permissions / Shortcuts / Options) */
+  .rail { width: 230px; flex: none; border-right: 1px solid #232833; padding: 20px 14px; background: #12151b; }
+  .brand { font-weight: 700; font-size: 15px; margin-bottom: 18px; display: flex; align-items: center; gap: 8px; padding: 0 6px; }
+  .navitem { padding: 8px 10px; border-radius: 6px; color: #9aa3b2; cursor: pointer; user-select: none; font-weight: 500; margin-bottom: 2px; }
+  .navitem:hover { background: #1a2029; }
+  .navitem.active { background: #1d232e; color: #e8eaf0; }
+
+  .main { flex: 1; padding: 28px 40px; max-width: 760px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #9aa3b2; font-size: 13px; margin-bottom: 24px; }
+
+  .card { background: #151a21; border: 1px solid #262d3a; border-radius: 10px; padding: 18px 20px; margin-bottom: 18px; }
+  .card h2 { font-size: 14px; margin: 0 0 4px; display: inline-block; }
+  .card p { color: #9aa3b2; font-size: 13px; margin: 0 0 12px; }
+
+  .modeswitch { display: flex; gap: 8px; }
+  .modeswitch button { flex: none; padding: 7px 16px; border-radius: 7px; background: #1d232e; color: #9aa3b2; border: 1px solid #333a48; font: inherit; cursor: pointer; }
+  .modeswitch button:hover { background: #242c39; }
+  .modeswitch button.on { background: #4467ff; border-color: #4467ff; color: #fff; }
+
+  /* notifications toggle row (Phase 4 slice E) */
+  .togrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; padding: 8px 10px; background: #1a2029; border: 1px solid #2c3441; border-radius: 8px; }
+  .togrow b { display: block; font-size: 13.5px; }
+  .togrow span.sub2 { color: #7d8595; font-size: 12px; }
+  .togrow input { width: 18px; height: 18px; accent-color: #4467ff; margin: 0; flex: none; }
+
+  .site, .scrow { display: flex; align-items: center; gap: 10px; padding: 9px 12px; background: #1a2029; border: 1px solid #2c3441; border-radius: 8px; margin-top: 8px; }
+  .site .o, .scrow .n { font-weight: 600; word-break: break-all; }
+  .site .x, .scrow .x { margin-left: auto; flex: none; background: none; border: none; color: #9aa3b2; font-size: 15px; cursor: pointer; padding: 0 4px; }
+  .site .x:hover, .scrow .x:hover { color: #f85149; }
+  .scrow .p { display: block; color: #7d8595; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 460px; }
+  .empty { color: #7d8595; font-size: 13px; padding: 6px 2px; }
+
+  /* Keep-alive (Memory Saver) card */
+  #ka_open { margin-top: 8px; background: #4467ff; border: none; border-radius: 7px; color: #fff; font: inherit; font-weight: 600; padding: 8px 18px; cursor: pointer; }
+  #ka_open:hover { filter: brightness(1.1); }
+
+  /* shortcuts card header + create button */
+  .chead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+  #sc_create { background: #e8eaf0; color: #151a21; border: none; border-radius: 7px; font: inherit; font-size: 13px; font-weight: 600; padding: 6px 14px; cursor: pointer; }
+  #sc_create:hover { background: #fff; }
+
+  /* keyboard-shortcut row (Options tab) */
+  .krow { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 10px 12px; background: #1a2029; border: 1px solid #2c3441; border-radius: 8px; }
+  .krow b { display: block; font-size: 13.5px; }
+  .krow span { color: #7d8595; font-size: 12px; }
+
+  /* create-shortcut modal */
+  #modal { position: fixed; inset: 0; background: rgba(5, 8, 12, 0.7); display: flex; align-items: center; justify-content: center; z-index: 10; }
+  #modal[hidden] { display: none; }   /* display:flex above would otherwise override the hidden attribute */
+  .mbox { width: 460px; max-width: calc(100vw - 40px); background: #151a21; border: 1px solid #333a48; border-radius: 12px; padding: 20px 22px; }
+  .mbox h3 { margin: 0 0 14px; font-size: 16px; }
+  .mbox label { display: block; font-size: 12.5px; color: #9aa3b2; margin-bottom: 12px; }
+  .mbox input, .mbox textarea { display: block; width: 100%; margin-top: 4px; background: #1a2029; border: 1px solid #2c3441; border-radius: 7px; color: #e8eaf0; font: inherit; padding: 7px 9px; outline: none; }
+  .mbox input:focus, .mbox textarea:focus { border-color: #4467ff; }
+  .mrow { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .mrow button { background: #1d232e; color: #9aa3b2; border: 1px solid #333a48; border-radius: 7px; font: inherit; padding: 7px 16px; cursor: pointer; }
+  .mrow button.primary { background: #e8eaf0; color: #151a21; border-color: #e8eaf0; font-weight: 600; }
+
+  /* connection card inputs (v0.9.29) */
+  .cfield { display: block; font-size: 12.5px; color: #9aa3b2; margin-bottom: 14px; }
+  .cfield input { display: block; width: 100%; margin-top: 4px; background: #1a2029; border: 1px solid #2c3441; border-radius: 7px; color: #e8eaf0; font: inherit; padding: 7px 9px; outline: none; }
+  .cfield input:focus { border-color: #4c6fff; }
+  .cfield span.note { display: block; margin-top: 3px; color: #7d8595; font-size: 11.5px; }
+  #conn_save { background: #4467ff; border: none; border-radius: 7px; color: #fff; font: inherit; font-weight: 600; padding: 8px 18px; cursor: pointer; }
+  #conn_pair, #conn_token_pair, #conn_label_save { background: #2f8f5b; border: none; border-radius: 7px; color: #fff; font: inherit; font-weight: 600; padding: 8px 14px; cursor: pointer; margin-right: 8px; }
+  #conn_forget { background: transparent; border: 1px solid #a33; border-radius: 7px; color: #d66; font: inherit; padding: 6px 12px; cursor: pointer; margin-top: 8px; }
+  #conn_save:hover { filter: brightness(1.1); }
+
+  .msg { margin-top: 10px; font-size: 12.5px; min-height: 16px; }
+  .msg.ok { color: #3fb950; }
+  .msg.err { color: #f85149; }
+</style>
+</head>
+<body>
+  <div class="rail">
+    <div class="brand">⬡ Hapi Chrome Bridge</div>
+    <div class="navitem active" data-sec="permissions">Permissions</div>
+    <div class="navitem" data-sec="shortcuts">Shortcuts</div>
+    <div class="navitem" data-sec="options">Options</div>
+    <div class="navitem" data-sec="connection">Connection</div>
+  </div>
+
+  <div class="main">
+    <!-- ================= Permissions (Phase 3 slice C) ================= -->
+    <section id="sec-permissions">
+      <h1>Permissions</h1>
+      <div class="sub">Decide how much access the agent gets on your tabs.</div>
+
+      <div class="card">
+        <h2>Notifications</h2>
+        <p>When a task finishes while the side panel is closed, the Hapi icon in your toolbar shows ✓ (done) or ! (failed) for 60 seconds — or until you open the panel again.</p>
+        <label class="togrow" for="notify_toggle">
+          <span><b>Task completion notifications</b><span class="sub2" id="notif_state"></span></span>
+          <input type="checkbox" id="notify_toggle">
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>Auto-error indicator</h2>
+        <p>Show the toolbar icon when an agent needs you (e.g. a page needs a click)</p>
+        <label class="togrow" for="autoerror_toggle">
+          <span><b>Auto-error indicator</b><span class="sub2" id="autoerror_state"></span></span>
+          <input type="checkbox" id="autoerror_toggle">
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>Approval gate (state-changing ops)</h2>
+        <p>Ask before acting: when armed, clicks, typing, navigation and opening tabs queue for your approval — unless the site is approved below. Reads stay instant.</p>
+        <div class="modeswitch">
+          <button id="gateauto" title="Agent acts without asking (default)">Auto</button>
+          <button id="gateask" title="Ask before every state-changing op on sites not approved below">Ask first</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Tab access (multi-agent)</h2>
+        <p><b>Segregated by agent</b> gives each agent its own tab group — an agent can only drive tabs in its own group, keeping multi-agent workflows apart. Drag tabs between groups to reassign them; new tabs file under whichever agent you have picked in the panel. <b>Shared</b> is the classic behavior: one group, any agent may drive any attached tab.</p>
+        <div class="modeswitch">
+          <button id="tabseg" title="Per-agent tab groups — agents can't touch each other's tabs (default)">Segregated by agent</button>
+          <button id="tabshared" title="One shared group — any agent can drive any attached tab">Shared</button>
+        </div>
+        <!-- v0.9.52: moved here from the popup (it confused in segregated mode, where per-agent ✎ labels rule) -->
+        <div id="shared_label_row" hidden style="margin-top:12px">
+          <label for="grouplabel2" style="display:block;margin-bottom:4px;font-size:11px;color:#9aa3b2;text-transform:uppercase;letter-spacing:.04em">Shared group label (shared mode only)</label>
+          <input id="grouplabel2" placeholder="Hermes" maxlength="40" spellcheck="false" style="width:100%;box-sizing:border-box;background:#1d2027;border:1px solid #2c313c;color:#e8eaf0;border-radius:6px;padding:6px 8px;font:inherit">
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Your approved sites</h2>
+        <p>You have allowed Hapi to take all actions (browse, click, type) on these sites.</p>
+        <div id="sites"></div>
+        <div class="msg" id="msg"></div>
+      </div>
+    </section>
+
+    <!-- ================= Shortcuts (Phase 5 slice D) ================= -->
+    <section id="sec-shortcuts" hidden>
+      <h1>Shortcuts</h1>
+      <div class="sub">Type / in the side panel chat to use a shortcut.</div>
+
+      <div class="card">
+        <div class="chead"><h2>Saved shortcuts</h2><button id="sc_create" type="button">+ Create shortcut</button></div>
+        <p>A shortcut is a saved prompt. With a start-from URL, that tab opens first (gated by your approval settings) and the prompt is sent only once it's open.</p>
+        <div id="sc_list"></div>
+        <div class="msg" id="sc_msg"></div>
+      </div>
+    </section>
+
+    <!-- ================= Options (Phase 5 slice D) ================= -->
+    <section id="sec-options" hidden>
+      <h1>Options</h1>
+      <div class="sub">Keyboard and display preferences.</div>
+
+      <div class="card">
+        <h2>Keyboard shortcut</h2>
+        <p>Configure the keyboard shortcut used to open Hapi in Chrome.</p>
+        <div class="krow">
+          <div><b>Toggle side panel</b><span>No shortcut configured. Open <code style="color:#7fb0ff; background:#14161c; padding:1px 5px; border-radius:4px;">chrome://extensions/shortcuts</code> in a new tab (paste it into the address bar — Chrome blocks extensions from opening chrome:// pages), find <b>Hapi Chrome Bridge</b>, and set a key for "Toggle side panel".</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Keep-alive (Memory Saver)</h2>
+        <p>Chrome discards idle tabs — a discarded tab reloads when you return (page state lost, signed-in session survives). Keep your work sites in Chrome's exception list: click below, then in the "Add a site" dialog check off your open tabs.</p>
+        <button id="ka_open" type="button">Open Memory Saver settings</button>
+      </div>
+    </section>
+
+    <!-- ================= Connection (v0.9.29: moved here from the popup) ================= -->
+    <section id="sec-connection" hidden>
+      <h1>Connection</h1>
+      <div class="sub">How this browser reaches your Hapi bridge on the Pi.</div>
+
+      <div class="card">
+        <h2>Pair with a bridge</h2>
+        <p>No token to copy. On the machine running the bridge, run <code>hapi invite --label "Work profile"</code> &mdash; it prints a six-digit code that works once for about ten minutes. Type it here and this browser gets its <b>own</b> credential, which the bridge operator can list (<code>hapi clients</code>) and revoke (<code>hapi revoke --client "Work profile"</code>).</p>
+        <label class="cfield" for="pair_url">Bridge URL
+          <input id="pair_url" type="text" placeholder="ws://&lt;bridge-host-ip&gt;:16319" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="cfield" for="pair_code">Pairing code
+          <input id="pair_code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" spellcheck="false" autocomplete="off">
+        </label>
+        <button id="conn_pair" type="button">Pair &amp; connect</button>
+        <div class="msg" id="pair_msg"></div>
+      </div>
+
+      <div class="card">
+        <h2>Bridge connection</h2>
+        <p>WebSocket URL and shared token for the bridge. Saving reconnects immediately — no reload needed.</p>
+        <label class="cfield" for="conn_url">Bridge URL
+          <input id="conn_url" type="text" placeholder="ws://&lt;bridge-host-ip&gt;:16319" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="cfield" for="conn_token">Token
+          <input id="conn_token" type="password" placeholder="shared secret (cat .hapi_token on the bridge host)" spellcheck="false" autocomplete="off">
+        </label>
+        <button id="conn_save" type="button">Save &amp; reconnect</button>
+        <button id="conn_token_pair" type="button">Register this token as this browser's own</button>
+        <div class="msg" id="conn_msg"></div>
+        <div class="msg" id="conn_state"></div>
+        <p class="note" style="margin-top:10px;">One bridge serves <b>one browser at a time</b>. If a second Chrome profile or machine connects, the bridge refuses it (the first keeps control) &mdash; disconnect it there, or run a second bridge on another port with its own token.</p>
+      </div>
+
+      <div class="card">
+        <h2>This browser</h2>
+        <p>Hapi gives every browser profile its own id so the bridge knows which one is connected. Name it so a refusal or a status read tells you which machine has control.</p>
+        <label class="cfield" for="conn_label">Label for this browser
+          <input id="conn_label" type="text" placeholder="e.g. Work profile / Personal laptop" spellcheck="false" autocomplete="off" maxlength="40">
+        </label>
+        <button id="conn_label_save" type="button">Save label</button>
+        <div class="msg" id="conn_id"></div>
+        <button id="conn_forget" type="button" class="danger">Forget this bridge</button>
+        <p class="note">Clears this browser&rsquo;s credential and stops connecting. The operator can also revoke it from the bridge, which cuts this browser off immediately.</p>
+      </div>
+      <div class="card">
+        <h2>&ldquo;Agent at work&rdquo; banner (v0.9.98)</h2>
+        <p>While the agent works in a tab, a strip appears across the top of the page (&ldquo;Hapi · &lt;agent&gt; is working in this tab&rdquo;) with a <b>Take over</b> button. Clicking it pauses the agent on that tab &mdash; every agent action there is refused until you click <b>Resume</b>. The strip hides itself ~6 seconds after the agent stops.</p>
+        <label class="togrow" for="banner_toggle">
+          <span><b>Show the in-page agent banner</b><span class="sub2" id="banner_state"></span></span>
+          <input type="checkbox" id="banner_toggle">
+        </label>
+        <p class="note">Off: no strip, no Take over button (the Take over pause channel needs it). Pages can see the strip while it is up &mdash; same as the blue cursor.</p>
+      </div>
+      <p class="note" style="margin-top:10px;">The group label lives in the popup — it names the blue tab group and how the agent is labeled in panel chat.</p>
+    </section>
+  </div>
+
+  <!-- create-shortcut modal -->
+  <div id="modal" hidden>
+    <div class="mbox">
+      <h3>Create shortcut</h3>
+      <label>Name<input id="sc_name" type="text" placeholder="task-name" autocomplete="off"></label>
+      <label>Prompt<textarea id="sc_prompt" rows="4" placeholder="Enter your prompt text…"></textarea></label>
+      <label>Start from (optional)<input id="sc_url" type="url" placeholder="https://example.com" autocomplete="off"></label>
+      <div class="mrow">
+        <button id="sc_cancel" type="button">Cancel</button>
+        <button id="sc_save" type="button" class="primary">Create shortcut</button>
+      </div>
+    </div>
+  </div>
+
+<script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "hapi": {
+      "command": "python3",
+      "args": [
+        "<HOME>/AIprojects/Hermes/hapi-chrome-bridge/bridge/hapi_mcp.py"
+      ]
+    }
+  }
+}

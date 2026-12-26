@@ -1,0 +1,87 @@
+# Hapi Chrome Bridge — turn backend definition: GEMINI via Antigravity CLI (2026-10-25, v0.9.59)
+#
+# Fourth agent in the bridge (hermes=1st, opencode=2nd, claude=3rd), deliberately standalone: an
+# ONLINE brain. Turns run on Google's cloud via Antigravity CLI (`agy`) under a personal Google
+# account — free tier, zero spend, no LM Studio involvement at all. `cloud: true` marks that for
+# the UI (☁ next to the name in the panel picker + popup attach menu); local agents stay unmarked.
+#
+# Why Antigravity and not gemini-cli: on 2026-06-18 Google deprecated personal-account OAuth for
+# gemini-cli ("This client is no longer supported for Gemini Code Assist for individuals") — the
+# individual free tiers moved to the Antigravity suite. `agy` v1.4.7 (probed 2026-10-25) accepts a
+# personal Google sign-in and exposes everything this runner needs: -p headless, --output-format
+# stream-json, --conversation <id> continuity, --model slugs (`agy models`).
+#
+# Auth is one-time and interactive: run `agy` once in a terminal → "Google OAuth" → open the printed
+# URL in any browser signed into your Google account → approve → paste back the authorization code
+# if it doesn't auto-complete. Credentials persist (OS keyring / local store). An unauthed turn does
+# NOT die silent — the CLI's own JSON error envelope surfaces as the panel reply (T40 pins it).
+#
+# Probes (2026-10-25, v1.4.7): P1 stream-json envelope ✓ (init → step_update text_delta fragments →
+# tool ACTIVE/DONE with tool_info.output on DONE → terminal result with usage) · P2 `--conversation
+# <id>` continuity ✓ — NO pre-pinning flag exists: the conversation_id arrives in the init event, so
+# mirror registration happens post-spawn (opencode pattern, not claude's pinned-uuid pattern) ·
+# P3 headless soft-denies unapproved tools (`denied_actions` in result, empty response) → runner
+# passes --dangerously-skip-permissions (same rationale as claude; tab consent stays at hapi_cli).
+# Bonus over claude: text arrives as text_delta fragments — smoother panel streaming.
+
+name: gemini
+kind: cli
+binary: python3
+command:                                    # argv for one turn; the runner owns session/permission flags
+  - "bridge/antigravity_turn_runner.py"
+  - "--session"
+  - "{session}"
+  - "--prompt"
+  - "{prompt}"
+source_tag: gemini                          # mirror-store filter (all rows in the mirror are bridge-owned)
+cloud: true                                 # online agent — ☁ in panel picker + popup menu
+
+frames: []                                 # kaomoji is Hermes-only (the user's call, 2026-11-08) — panel falls back to pulsing dots + verbs for this agent
+frame_tick_ms: 2500
+
+stream:
+  line_format: json                         # runner emits hermes stream-json shapes (normalized)
+  rules:                                    # identical to backends/hermes.yaml — zero relay changes
+    - when: {type: tool_use}
+      emits:
+        - {kind: status, map: {phase: "$tool", tool: name}}
+        - {kind: tool_start, map: {tool: name, brief: "input|json[:160]"}}
+    - when: {type: tool_result, is_error: true}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: true, output: "output[:200]"}}
+    - when: {type: tool_result}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: false, output: ""}}
+    - when: {type: text}
+      emits:
+        - {kind: text, map: {delta: text}}
+    - when: {type: result}
+      emits:
+        - {kind: done, map: {final_text: text, session_id: session_id}}       # terminal → stop reading
+
+sessions:                                   # bridge-owned MIRROR of agy conversations (agy's own store is keyring + local cache)
+  kind: sqlite
+  path: "~/.config/gemini-hapi/sessions.db"
+  table: sessions
+  queries:
+    list: "SELECT id, title FROM sessions WHERE source=? AND archived=0 ORDER BY rowid DESC LIMIT 30"   # [source_tag]
+    find_by_title: "SELECT id FROM sessions WHERE title=? AND archived=0 LIMIT 1"                       # [name]
+    history: "SELECT role, content, timestamp FROM messages WHERE session_id=? ORDER BY rowid DESC LIMIT ?"   # [sid, limit]
+    rename: "UPDATE sessions SET title=? WHERE id=? AND archived=0"                                     # [new_title, sid]; ok iff rowcount>0
+    archive_hide: "UPDATE sessions SET archived = 1, auto_archived = 0, title = ? WHERE id=? AND archived=0"   # [title, sid]
+    archive_hide_fallback: "UPDATE sessions SET archived = 1, title = ? WHERE id=? AND archived=0"
+  archive_hide_title: "{name} (deleted)"
+
+models:                                      # v0.9.76: LIVE model picker — the agent's own CLI is the source of truth (probed 2026-11-16, agy 1.5.9)
+  model_flag: "--model"                      # runner forwards to `agy --model <slug>`; verified composing with -p + stream-json
+  sources:
+    # list_cmd: `agy models` prints TSV slug+label (18 slugs on this account incl. Gemini 4,
+    # 3.8 Flash, Claude 5.5s via Antigravity, GPT-OSS). TTL-cached; a dead command degrades to an
+    # empty entry with an error — never blocks the catalog or a turn.
+    # ABSOLUTE BINARY PATH (2026-11-16 field bug, exit 127): the bridge service runs with a bare
+    # systemd PATH (/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin) — `agy` lives in
+    # ~/.local/bin, which is NOT on it. A bare `agy models` died with 127 (command not found) in the
+    # live bridge while working in an interactive shell. Same rule as agy_binary()'s fallback.
+    # (No config_file on purpose: "(default)" row = no flag = the account's own default,
+    # probed gemini-3.8-flash-high — byte-exact current behavior.)
+    - {provider: gemini, label: "Antigravity", list_cmd: "<HOME>/.local/bin/agy models", list_timeout_s: 20, list_cache_ttl_s: 3600}

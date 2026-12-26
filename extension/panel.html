@@ -1,0 +1,301 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 13px/1.45 system-ui, sans-serif; background: #14161c; color: #e8eaf0; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+
+  /* compact status strip */
+  .strip { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9aa3b2; min-height: 16px; flex: none; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #666; flex: none; }
+  .dot.ok { background: #3fb950; box-shadow: 0 0 6px #3fb95088; }
+  .dot.bad { background: #f85149; }
+  .strip b { color: #e8eaf0; font-weight: 600; flex: none; }
+  .strip .ver { color: #7d8595; flex: none; }
+  .strip .conn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* v0.9.13 tab anchoring: which tab "here" means — the agent gets this with every message */
+  .strip .viewing { color: #7d8595; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* task bar */
+  .taskbar { display: flex; align-items: center; gap: 6px; position: relative; flex: none; }
+  #task_btn { background: #1a1e26; border: 1px solid #2c313c; border-radius: 6px; color: #7fb0ff; font-weight: 600; font-size: 12.5px; padding: 5px 10px; cursor: pointer; max-width: 72%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #task_btn:hover { border-color: #4c6fff; }
+  #new_task { background: none; border: 1px solid #2c313c; border-radius: 6px; color: #9aa3b2; font-size: 12px; padding: 5px 9px; cursor: pointer; white-space: nowrap; }
+  #new_task:hover { border-color: #4c6fff; color: #e8eaf0; }
+  .taskmenu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 10; background: #1a1e26; border: 1px solid #2c313c; border-radius: 6px; max-height: 240px; overflow-y: auto; min-width: 230px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  .taskmenu div.item { display: flex; align-items: center; gap: 6px; padding: 7px 10px; cursor: pointer; font-size: 12.5px; border-bottom: 1px solid #22262f; }
+  .taskmenu div.item:last-child { border-bottom: none; }
+  .taskmenu div.item:hover { background: #232837; }
+  /* v0.9.46 multi-agent: per-agent section headers in the task dropdown (only when >1 agent has tasks) */
+  .taskmenu .tgroup { padding: 6px 10px 3px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: #7d8595; background: #1a1e26; position: sticky; top: 0; }
+  .taskmenu .ttl2 { flex: 1; min-width: 0; display: flex; flex-direction: column; word-break: break-word; }
+  .taskmenu .when { color: #7d8595; font-size: 10.5px; margin-top: 1px; }
+  /* per-task actions (rename ✎ / delete 🗑) — revealed on row hover */
+  .taskmenu .acts { opacity: 0; display: flex; gap: 3px; flex: none; }
+  .taskmenu div.item:hover .acts, .taskmenu div.item:focus-within .acts { opacity: 1; }
+  .taskmenu .ibtn { background: #14161c; border: 1px solid #2c313c; border-radius: 4px; color: #9aa3b2; cursor: pointer; font-size: 10.5px; padding: 1px 7px; line-height: 1.5; flex: none; }
+  .taskmenu .ibtn:hover { border-color: #4c6fff; color: #e8eaf0; }
+  .taskmenu .ibtn.danger:hover { border-color: #f85149; color: #f85149; }
+  .taskmenu input.ren { flex: 1; min-width: 0; background: #14161c; border: 1px solid #4c6fff; border-radius: 4px; color: #e8eaf0; padding: 3px 7px; font: inherit; outline: none; }
+  .taskmenu .delq { flex: 1; min-width: 0; color: #f85149; font-size: 12px; word-break: break-word; cursor: default; }
+  .taskmenu .errnote { color: #f85149; font-size: 11.5px; padding: 6px 10px; border-top: 1px solid #22262f; word-break: break-word; }
+
+  /* v1 polish 4/4: per-task working dir (📁 on opencode rows) — modal reuses the options.html
+     #modal pattern: fixed backdrop + centered card. The explicit [hidden] rule is MANDATORY —
+     display:flex below would otherwise override the hidden attribute (v0.9.21 CSS discipline). */
+  #cwd_modal { position: fixed; inset: 0; background: rgba(5, 8, 12, 0.7); display: flex; align-items: center; justify-content: center; z-index: 40; }
+  #cwd_modal[hidden] { display: none; }
+  #cwd_modal .card { width: min(420px, calc(100vw - 24px)); background: #1a1e26; border: 1px solid #2c313c; border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.5); padding: 14px; }
+  #cwd_modal .mhead { font-weight: 600; font-size: 12.5px; margin-bottom: 2px; }
+  #cwd_modal .msub { color: #7d8595; font-size: 11px; margin-bottom: 9px; }
+  #cwd_in { width: 100%; background: #14161c; border: 1px solid #2c313c; border-radius: 6px; color: #e8eaf0; padding: 7px 9px; font: inherit; outline: none; }
+  #cwd_in:focus { border-color: #4c6fff; }
+  #cwd_err { color: #f85149; font-size: 11.5px; margin-top: 7px; word-break: break-word; }
+  #cwd_err[hidden] { display: none; }   /* same v0.9.21 hidden-attribute discipline */
+  #cwd_foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 11px; }
+  #cwd_cancel { background: none; border: 1px solid #2c313c; color: #9aa3b2; font-size: 11.5px; padding: 4px 12px; border-radius: 8px; cursor: pointer; }
+  #cwd_cancel:hover { color: #e8eaf0; border-color: #4c6fff; }
+  #cwd_save { background: #4c6fff; border: 1px solid #4c6fff; color: #fff; font-size: 11.5px; padding: 4px 14px; border-radius: 8px; cursor: pointer; }
+
+  /* chat — the main surface */
+  .chatwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #1a1e26; border: 1px solid #2c313c; border-radius: 6px; }
+  .chat { flex: 1; overflow-y: auto; padding: 10px; font-size: 13px; min-height: 0; }
+  .cmsg { margin-bottom: 10px; word-break: break-word; white-space: pre-wrap; }
+  .cmsg:last-child { margin-bottom: 0; }
+  .cmsg .who { font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; display: block; margin-bottom: 2px; color: #9aa3b2; }
+  .cmsg.you .who { color: #7fb0ff; }
+  .cmsg.agent .who { color: #3fb950; }
+  .cmsg.err .body { color: #f85149; }
+
+  /* working indicator (frames ride the protocol from the agent adapter) */
+  .workline { display: flex; align-items: center; gap: 8px; color: #9aa3b2; font-size: 12.5px; min-height: 18px; }
+  .face { font-family: ui-monospace, monospace; white-space: pre; }
+  .workline .verb { color: #7fb0ff; }
+  .workline .dur { color: #7d8595; font-size: 11px; white-space: nowrap; }
+  /* v0.9.0: work log — narration + tool activity, dimmed & scrollable (desktop-app style) */
+  .worklog { max-height: 132px; overflow-y: auto; margin-top: 5px; padding: 4px 7px; border-left: 2px solid #2a3140; color: #8b93a3; font-size: 11.5px; line-height: 1.5; }
+  .worklog .tline { display: block; white-space: pre-wrap; word-break: break-word; }
+  .worklog .tool { color: #7fb0ff; }
+  .worklog .ok { color: #6fcf97; }
+  .worklog .err { color: #e07a7a; }
+  /* final response sits below the work log, visually separated */
+  .cmsg.agent .body { display: block; margin-top: 6px; padding-top: 5px; border-top: 1px solid #232936; }
+  .dots span { display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: #9aa3b2; margin-right: 3px; animation: pulse 1s infinite ease-in-out; }
+  .dots span:nth-child(2) { animation-delay: .2s; }
+  .dots span:nth-child(3) { animation-delay: .4s; }
+  @keyframes pulse { 0%,100% { opacity: .25; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
+
+  /* Phase 5 slice D: shortcut menu (/ invocation) — sits above the chat, like approvals */
+  #scmenu { flex: none; border-top: 1px solid #2c313c; background: #14161c; max-height: 190px; overflow-y: auto; }
+  .scr { display: block; width: 100%; text-align: left; background: none; border: none; color: #e8eaf0; font: inherit; font-size: 12.5px; padding: 7px 10px; cursor: pointer; }
+  .scr:hover, .scr.sel { background: #1d232e; }
+  .scr b { color: #7fb0ff; }
+  .scr span { display: block; color: #7d8595; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+
+  /* input row */
+  .crow { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #2c313c; flex: none; }
+  #chat_in { flex: 1; background: #14161c; border: 1px solid #2c313c; border-radius: 6px; color: #e8eaf0; padding: 7px 9px; font: inherit; outline: none; }
+  #chat_in:focus { border-color: #4c6fff; }
+  /* v0.9.29: ONE morphing action button (desktop parity) — five faces on one control */
+  #act_btn { flex: none; width: 42px; height: 38px; border-radius: 19px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; line-height: 1; background: transparent; border: none; }
+  #act_btn .qi { width: 15px; height: 15px; flex: none; }   /* v0.9.30: square, symbol-only faces */
+  /* v0.9.37: Higgsfield-generated circular art carries the state colors — button chrome goes neutral */
+  #act_btn .act-ic { width: 30px; height: 30px; flex: none; display: block; }
+  #act_btn:hover .act-ic { filter: brightness(1.15); }
+  /* v0.9.79 SPIKE: voice input — 🎤 push-to-talk button + live interim transcript line */
+  #mic_btn { flex: none; width: 38px; height: 38px; border-radius: 19px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; line-height: 1; background: transparent; border: none; }
+  #mic_btn:hover { background: #1c202a; }
+  #mic_btn[disabled] { opacity: .35; cursor: default; }
+  #mic_btn.rec { background: #d64545; color: #fff; animation: sttpulse 1.1s ease-in-out infinite; }
+  @keyframes sttpulse { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
+  #stt_hint { flex: none; padding: 4px 12px 6px; font-size: 12.5px; color: #8b95a5; font-style: italic; }
+  #stt_hint[hidden] { display: none; }
+  /* v0.9.29 queued-message chip — sits above the input row while a message waits for turn end */
+  #queuebar { flex: none; display: flex; align-items: center; gap: 7px; padding: 6px 10px; background: #15251c; border-top: 1px solid #2f6b4a; font-size: 12px; color: #9fd8bb; }
+  #queuebar[hidden] { display: none; }
+  #queuebar .qt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #qclear { background: none; border: none; color: #9fd8bb; font-size: 14px; cursor: pointer; padding: 0 3px; flex: none; }
+  #qclear:hover { color: #f85149; }
+  .stopnote { color: #ff8fa3; font-size: 12px; margin-top: 6px; user-select: none; }
+  .stopnote.dim { color: #7d8595; }   /* v0.9.31: superseded-by-steer is not a failure — dim, not red */
+
+  /* ---- v0.9.32 model picker (Gemini/Claude-style: chip in a thin strip BELOW the chat box) ---- */
+  #model_bar { position: relative; padding: 2px 8px 7px; display: flex; align-items: center; gap: 6px; }   /* v0.9.45: flex — agent + model chips side by side */
+  .chipwrap { position: relative; display: inline-flex; max-width: 100%; min-width: 0; }   /* v0.9.45: each chip owns its popover anchor */
+  #model_btn, #agent_btn { display: flex; align-items: center; gap: 6px; max-width: 100%; background: #1b212c; border: 1px solid #2c313c; color: #7d8595; font-size: 11.5px; padding: 3px 9px; border-radius: 8px; cursor: pointer; }
+  #model_btn:hover, #agent_btn:hover { border-color: #4c6fff; color: #e8eaf0; }
+  #model_btn .chev, #agent_btn .chev { opacity: .6; font-size: 10px; flex: none; }
+  #model_lbl, #agent_lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #model_pop { display: none; position: absolute; bottom: calc(100% + 6px); left: 4px; width: min(370px, calc(100vw - 24px)); max-height: min(58vh, 430px); background: #171c26; border: 1px solid #2c313c; border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.5); z-index: 50; flex-direction: column; overflow: hidden; }
+  #model_pop.open { display: flex; }
+  /* v0.9.45 multi-agent: agent picker popover — options come from the bridge welcome (dynamic) */
+  #agent_pop { display: none; position: absolute; bottom: calc(100% + 6px); left: 0; width: min(230px, calc(100vw - 24px)); background: #171c26; border: 1px solid #2c313c; border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.5); z-index: 50; flex-direction: column; overflow-y: auto; max-height: min(40vh, 260px); padding: 4px 0; }
+  #agent_pop.open { display: flex; }
+  #model_search { margin: 8px 8px 4px; padding: 6px 10px; background: #10141c; border: 1px solid #2c313c; color: #e8eaf0; font-size: 12.5px; border-radius: 8px; outline: none; }
+  #model_search:focus { border-color: #4c6fff; }
+  #model_list { overflow-y: auto; flex: 1; padding: 0 6px 6px; min-height: 40px; }
+  .mp_group { margin-top: 3px; }
+  .mp_ghead { display: flex; align-items: center; gap: 6px; font-size: 10.5px; letter-spacing: .8px; text-transform: uppercase; color: #7d8595; padding: 5px 8px; cursor: pointer; user-select: none; border-radius: 7px; }
+  .mp_ghead:hover { color: #e8eaf0; background: #1d2330; }
+  .mp_ghead .chev { font-size: 9px; opacity: .7; transition: transform .12s; flex: none; }
+  .mp_group.collapsed .mp_rows { display: none; }
+  .mp_group.collapsed .mp_ghead .chev { transform: rotate(-90deg); }
+  .mp_row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: #e8eaf0; }
+  .mp_row:hover { background: #232a37; }
+  .mp_row.sel { background: #243044; }
+  .mp_row .mk { width: 14px; text-align: center; color: #4c6fff; font-size: 12px; visibility: hidden; flex: none; }
+  .mp_row.sel .mk { visibility: visible; }
+  /* v0.9.57: agent picker — names in a left column, (default) tag + ⚑/✎ right-aligned */
+  #agent_pop .mp_row { gap: 6px; padding: 5px 8px; }
+  #agent_pop .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #agent_pop .def_tag { color: #8b93a7; font-size: 11px; flex: none; user-select: none; }
+  /* v0.9.58: ☁ marks an online agent — nested in the name span so it hugs the text */
+  #agent_pop .cloud { color: #6f9fd8; font-size: 11px; margin-left: 4px; user-select: none; }
+  #agent_pop .ibtn { background: transparent; border: 1px solid transparent; border-radius: 4px; color: #9aa3b2; cursor: pointer; font-size: 10.5px; padding: 1px 6px; line-height: 1.5; flex: none; }
+  #agent_pop .ibtn:hover { border-color: #4c6fff; color: #e8eaf0; }
+  #agent_pop .ibtn.flag.on { color: #4c6fff; }   /* filled flag = current bridge default */
+  .mp_row .mid { margin-left: auto; font-size: 10.5px; color: #7d8595; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* v0.9.46: per-agent custom label editor (✎ on an agent row) — chat name, dropdown group + attribution */
+  #agent_pop input.ren { flex: 1; min-width: 0; background: #14161c; border: 1px solid #4c6fff; border-radius: 4px; color: #e8eaf0; padding: 3px 7px; font: inherit; outline: none; }
+  .mp_row .pen { margin-left: auto; background: #14161c; border: 1px solid #2c313c; border-radius: 4px; color: #9aa3b2; cursor: pointer; font-size: 10.5px; padding: 1px 7px; line-height: 1.5; flex: none; opacity: 0; }
+  .mp_row:hover .pen { opacity: 1; }
+  .mp_row .pen:hover { border-color: #4c6fff; color: #e8eaf0; }
+  .mp_err { padding: 2px 10px 4px; font-size: 10.5px; color: #ff8fa3; }
+  .mp_empty { padding: 10px; font-size: 12px; color: #7d8595; text-align: center; }
+  #model_foot { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid #2c313c; padding: 7px 10px; }
+  #model_foot button[hidden] { display: none; }   /* v0.9.33 M2: mode-switched footer buttons — explicit rule per the v0.9.21 hidden-attribute lesson */
+  #model_refresh { background: none; border: 1px solid #2c313c; color: #7d8595; font-size: 11.5px; padding: 4px 10px; border-radius: 8px; cursor: pointer; }
+  #model_refresh:hover { color: #e8eaf0; border-color: #4c6fff; }
+  /* v0.9.33 M2 — Edit Models (shortlist) editor */
+  #model_edit, #model_reset { background: none; border: 1px solid #2c313c; color: #7d8595; font-size: 11.5px; padding: 4px 10px; border-radius: 8px; cursor: pointer; }
+  #model_edit:hover, #model_reset:hover { color: #e8eaf0; border-color: #4c6fff; }
+  #model_done { background: #4c6fff; border: 1px solid #4c6fff; color: #fff; font-size: 11.5px; padding: 4px 12px; border-radius: 8px; cursor: pointer; }
+  .mp_row input[type="checkbox"], .mp_ghead input[type="checkbox"] { accent-color: #4c6fff; flex: none; margin: 0; }
+  .mp_ghead .gcheck { margin-left: auto; }
+  .mp_dot { width: 6px; height: 6px; border-radius: 50%; background: #3fb96f; flex: none; }   /* v0.9.34 M3: loaded in VRAM right now */
+
+  /* collapsed observer sections */
+  details.obs { flex: none; background: #1a1e26; border: 1px solid #2c313c; border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+  details.obs summary { cursor: pointer; color: #9aa3b2; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; user-select: none; padding: 2px 0; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #9aa3b2; margin: 12px 0 6px; }
+  .tab { background: #14161c; border: 1px solid #2c313c; border-radius: 6px; padding: 7px; margin-bottom: 5px; cursor: pointer; }
+  .tab:hover { border-color: #4c6fff; }
+  .tab .ttl { font-weight: 600; margin-bottom: 2px; }
+  .tab .url { color: #7fb0ff; word-break: break-all; font-size: 11.5px; }
+  /* v0.9.47 per-agent isolation: owning-agent tag on each attached tab (seg mode) */
+  .tab .tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; background: #23304a; color: #9fc1ff; font-size: 10px; font-weight: 600; vertical-align: middle; }
+  .tab .tag.unowned { background: #3a2b2b; color: #f0a8a8; }
+  .empty { color: #7d8595; font-size: 12px; padding: 4px 0; }
+  pre#log { margin: 0; background: #14161c; border-radius: 6px; padding: 8px; font: 10.5px/1.5 ui-monospace, monospace; color: #9aa3b2; white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow-y: auto; }
+  .feed { background: #14161c; border-radius: 6px; padding: 8px; min-height: 30px; font-size: 12px; color: #9aa3b2; max-height: 200px; overflow-y: auto; }
+  .netfeed { max-height: 140px; }   /* v0.9.62: network journal view — shorter than the op feed */
+  .frow .opath { display: block; color: #7d8595; font-size: 10.5px; word-break: break-all; margin-top: 1px; }   /* v0.9.62: request path under each net row */
+  .frow { padding: 3px 0; border-bottom: 1px solid #22262f; }
+  .frow:last-child { border-bottom: none; }
+  .frow .t { color: #7d8595; font-family: ui-monospace, monospace; font-size: 10.5px; margin-right: 4px; }
+  .frow .o { color: #7fb0ff; }
+  .frow.err b { color: #f85149; }
+  .frow .errtxt { display: block; color: #f85149; font-size: 11px; word-break: break-word; margin-top: 1px; }
+
+  /* Phase 3 slice B: approval queue — visible only while ops wait for a decision */
+  #approvals { flex: none; background: #201a0e; border: 1px solid #d29922; border-radius: 6px; padding: 7px 8px; }
+  .aphead { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #e3b341; font-weight: 700; margin-bottom: 2px; user-select: none; }
+  .apcard { background: #1a1e26; border: 1px solid #3a3220; border-radius: 6px; padding: 7px; margin-top: 5px; }
+  .apttl { font-weight: 600; font-size: 12.5px; }
+  .aptarget { color: #7fb0ff; word-break: break-all; font-size: 11.5px; margin-top: 2px; }
+  .apmeta { color: #7d8595; font-size: 10.5px; margin-top: 2px; }
+  .aprow { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .apok { background: #238636; border: none; color: #fff; border-radius: 5px; padding: 4px 12px; font: inherit; cursor: pointer; flex: none; }
+  .apno { background: #b62324; border: none; color: #fff; border-radius: 5px; padding: 4px 12px; font: inherit; cursor: pointer; flex: none; }
+  .apok:hover, .apno:hover { filter: brightness(1.15); }
+  .apok:disabled, .apno:disabled { opacity: .45; cursor: default; filter: none; }
+  .apallow { display: flex; align-items: center; gap: 4px; color: #9aa3b2; font-size: 11px; margin-left: auto; cursor: pointer; user-select: none; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <div class="strip">
+    <span class="dot" id="dot"></span><b>Hapi</b><span class="ver" id="v"></span>
+    <span class="conn" id="conn">connecting…</span>
+    <span class="viewing" id="viewing"></span>
+    <button id="tts_btn" title="Voice output — read replies aloud (off)" style="margin-left:8px;flex:none;background:#262b36;border:1px solid #333a48;color:#9aa3b2;border-radius:5px;padding:0 8px;font-size:12px;cursor:pointer">🔇</button>
+    <button id="gear" title="Settings — approved sites & gate mode (Phase 3 slice C)" style="margin-left:8px;flex:none;background:#262b36;border:1px solid #333a48;color:#9aa3b2;border-radius:5px;padding:0 8px;font-size:12px;cursor:pointer">⚙</button>
+  </div>
+
+  <div class="taskbar">
+    <button id="task_btn" title="Switch task">tasks ▾</button>
+    <button id="new_task" title="Start a new task">+ new task</button>
+    <div class="taskmenu" id="task_menu" hidden></div>
+  </div>
+
+  <!-- Phase 3 slice B: approval queue — appears only while ops wait for a decision -->
+  <div id="approvals" hidden>
+    <div class="aphead">Approvals needed — the agent is waiting</div>
+    <div id="approval_cards"></div>
+  </div>
+
+  <div class="chatwrap">
+    <div class="chat" id="chat"><div class="empty">type below — each conversation is its own task</div></div>
+    <div id="scmenu" hidden></div>   <!-- Phase 5 slice D: / menu sits DIRECTLY above the input row (v0.9.22: was at panel top, nearly invisible) -->
+    <div id="queuebar" hidden><span>&#10140; queued — sends when this turn finishes:</span><span class="qt" id="qtext"></span><button id="qclear" title="Discard queued message">&times;</button></div>
+    <!-- v0.9.32 model picker: thin strip BELOW the chat box (Gemini/Claude style); popover opens upward -->
+    <div class="crow">
+      <input id="chat_in" type="text" placeholder="message the agent… (Enter to send; mid-turn = steer or queue)" autocomplete="off">
+      <button id="mic_btn" class="f-send" title="Voice input" aria-label="Voice input">🎤</button>
+      <button id="act_btn" class="f-send" title="Send message">↑</button>
+    </div>
+    <div id="stt_hint" hidden></div>
+    <div id="model_bar">   <!-- v0.9.32: below the chat box, Gemini/Claude-style composer strip; v0.9.45: + agent chip -->
+      <span class="chipwrap" id="agent_wrap">   <!-- v0.9.45 multi-agent: which agent NEW tasks route to (bridge stamps once at first turn) -->
+        <button id="agent_btn" title=""><span class="chev">&#9662;</span><span id="agent_lbl">Agent</span></button>
+        <div id="agent_pop"></div>
+      </span>
+      <span class="chipwrap" id="model_wrap">
+        <button id="model_btn" title=""><span class="chev">&#9662;</span><span id="model_lbl">Model</span></button>
+        <div id="model_pop">
+          <input id="model_search" type="text" placeholder="Search models…" autocomplete="off">
+          <div id="model_list"></div>
+          <div id="model_foot">
+            <button id="model_edit" title="Choose which models appear in the picker (shortlist)">Edit Models…</button>
+            <button id="model_reset" hidden title="Put every model back on the shortlist">Show all</button>
+            <button id="model_refresh" title="Re-fetch provider catalogs (LM Studio lists are live; cloud lists come from hermes' own cache)">Refresh Models</button>
+            <button id="model_done" hidden>Done</button>
+          </div>
+        </div>
+      </span>
+    </div>
+  </div>
+
+  <details class="obs">
+    <summary>Details — tabs · op feed · log</summary>
+    <h2>Attached tabs — click to focus</h2>
+    <div id="tabs"><div class="empty">none attached</div></div>
+    <h2>Live op feed</h2>
+    <div class="feed" id="feed">no ops yet</div>
+    <!-- v0.9.62: read-only view of the persistent network journal (same data `hapi netlog` returns) -->
+    <h2>Recent XHR / fetch</h2>
+    <div class="feed netfeed" id="netfeed">no XHR / fetch activity yet</div>
+    <h2>Last SW log lines</h2>
+    <pre id="log"></pre>
+  </details>
+
+  <!-- v1 polish 4/4: per-task working dir for opencode tasks (📁 on a task row) — the runner
+       uses this path as the turn's Popen cwd; empty = the default ~/opencode-workspaces/<slug>. -->
+  <div id="cwd_modal" hidden>
+    <div class="card">
+      <div class="mhead" id="cwd_title">working directory</div>
+      <div class="msub">opencode tasks run in this directory (opencode v2 dropped run --dir). Leave empty for the default workspace.</div>
+      <input id="cwd_in" type="text" placeholder="C:\Users\the user\opencode-workspaces\…" autocomplete="off" spellcheck="false">
+      <div id="cwd_err" hidden></div>
+      <div id="cwd_foot">
+        <button id="cwd_cancel" title="Discard (Esc)">Cancel</button>
+        <button id="cwd_save" title="Save (Enter)">Save</button>
+      </div>
+    </div>
+  </div>
+<script src="badge.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>

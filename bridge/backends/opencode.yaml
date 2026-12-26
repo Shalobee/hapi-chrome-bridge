@@ -1,0 +1,78 @@
+# Hapi Chrome Bridge — turn backend definition: OPENCODE (2026-10-23)
+#
+# Third agent in the bridge, deliberately standalone from hermes: opencode's own config lives
+# at ~/.config/opencode/ and its sessions in opencode's own store; this backend adds a thin
+# adapter (opencode_turn_runner.py) that resolves task names to session ids via a bridge-owned
+# mirror DB (~/.config/opencode-hapi/sessions.db), combines the panel model pick into opencode's
+# single `-m provider/model` flag, and normalizes opencode's JSONL events to the hermes
+# stream-json shapes below — so these stream rules are byte-identical to backends/hermes.yaml.
+#
+# Probes (2026-10-23, v1.19.4): P1 event shapes on the wire ✓ · P2 --title + -s continuity across
+# processes ✓ ("BANANA" recalled) · P3 headless bash executes WITHOUT --auto and does not hang ✓.
+# Re-verified 2026-10-26 on v2.0.32 (Kirk's external install): `opencode run` dropped --dir in v2; the runner now relies on Popen cwd for workspace placement — verified on BOTH majors (v1.19.4: session.directory == CWD in opencode.db; v2.0.32: live tab-driving). T42 pins this argv.
+# Known limitation: text parts arrive complete (time.end), not token-by-token — panel replies
+# appear in chunks, not smooth streaming.
+
+name: opencode
+kind: cli
+binary: python3
+command:                                    # argv for one turn; the bridge appends --model/--provider on pick
+  - "bridge/opencode_turn_runner.py"
+  - "--session"
+  - "{session}"
+  - "--prompt"
+  - "{prompt}"
+source_tag: opencode                        # mirror-store filter (all rows in the mirror are bridge-owned)
+
+frames: []                                 # kaomoji is Hermes-only (the user's call, 2026-11-08) — panel falls back to pulsing dots + verbs for this agent
+frame_tick_ms: 2500
+
+stream:
+  line_format: json                         # runner emits hermes stream-json shapes (normalized)
+  rules:                                    # identical to backends/hermes.yaml — zero relay changes
+    - when: {type: tool_use}
+      emits:
+        - {kind: status, map: {phase: "$tool", tool: name}}
+        - {kind: tool_start, map: {tool: name, brief: "input|json[:160]"}}
+    - when: {type: tool_result, is_error: true}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: true, output: "output[:200]"}}
+    - when: {type: tool_result}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: false, output: ""}}
+    - when: {type: text}
+      emits:
+        - {kind: text, map: {delta: text}}
+    - when: {type: result}
+      emits:
+        - {kind: done, map: {final_text: text, session_id: session_id}}       # terminal → stop reading
+
+sessions:                                   # bridge-owned MIRROR of opencode sessions (opencode's own store is JSON files)
+  kind: sqlite
+  path: "~/.config/opencode-hapi/sessions.db"
+  table: sessions
+  queries:
+    list: "SELECT id, title FROM sessions WHERE source=? AND archived=0 ORDER BY rowid DESC LIMIT 30"   # [source_tag]
+    find_by_title: "SELECT id FROM sessions WHERE title=? AND archived=0 LIMIT 1"                       # [name]
+    history: "SELECT role, content, timestamp FROM messages WHERE session_id=? ORDER BY rowid DESC LIMIT ?"   # [sid, limit]
+    rename: "UPDATE sessions SET title=? WHERE id=? AND archived=0"                                     # [new_title, sid]; ok iff rowcount>0
+    archive_hide: "UPDATE sessions SET archived = 1, auto_archived = 0, title = ? WHERE id=? AND archived=0"   # [title, sid]
+    archive_hide_fallback: "UPDATE sessions SET archived = 1, title = ? WHERE id=? AND archived=0"
+  archive_hide_title: "{name} (deleted)"
+
+models:                                     # panel picker — same live LM Studio catalogs as hermes.yaml; the runner combines pick into -m provider/model
+  model_flag: "--model"                     # argv appended when the panel picks a model…
+  provider_flag: "--provider"               # …and its provider (runner joins them for opencode's single flag)
+  config_file: "~/.config/opencode-hapi/defaults.yaml"   # "(default)" row + M3b auto-load protection (same LM Studio boxes hermes uses)
+  load_timeout_s: 600
+  sources:                                  # order here = order in the picker
+    # v0.9.76 field fix: opencode's provider "lmstudio" IS the Infernix box — ~/.config/opencode/
+    # opencode.json defines it as name "Infernix (.102)", baseURL .102:1234/v1, apiKey inx-…,
+    # model qwen3_8_27b_nvfp4-nvidia. The old keyless live_url 401'd (box requires the key) →
+    # the picker showed "unreachable" and opencode had NO model rows at all. Now a keyed fetch
+    # via the helper (key read from .env BY VAR NAME). Provider KEY stays "lmstudio" — that's
+    # what `--provider` must send. No auto_load: infernix has no load API, model always loaded.
+    - {provider: lmstudio, label: "Infernix (.102)", list_cmd: "/usr/bin/python3 <HOME>/AIprojects/Hermes/hapi-chrome-bridge/bridge/scripts/openai_models_tsv.py http://<LAN-IP>:1234/v1/models INFERNIX_API_KEY <HOME>/AIprojects/Hermes/hapi-chrome-bridge/.env", list_timeout_s: 20, list_cache_ttl_s: 3600}
+    # Matches opencode.json's second provider (the dead .108 MacBook) — left in place so the
+    # picker mirrors the agent's real routing; shows "unreachable" while the box is gone.
+    - {provider: lmstudio2, label: "LM Studio 2 (MacBook)", live_url: "http://<LAN-IP>:1234/api/v1/models", fallback_url: "http://<LAN-IP>:1234/v1/models", auto_load: true, load_url: "http://<LAN-IP>:1234/api/v1/models/load"}

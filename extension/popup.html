@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  body { width: 320px; margin: 0; font: 13px/1.45 system-ui, sans-serif; background: #14161c; color: #e8eaf0; padding: 12px; }
+  h1 { font-size: 14px; margin: 0 0 10px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #666; flex: none; }
+  .dot.ok { background: #3fb950; box-shadow: 0 0 6px #3fb95088; }
+  .dot.bad { background: #f85149; }
+  label { display: block; margin: 10px 0 3px; font-size: 11px; color: #9aa3b2; text-transform: uppercase; letter-spacing: .04em; }
+  input { width: 100%; box-sizing: border-box; background: #1d2027; border: 1px solid #2c313c; color: #e8eaf0; border-radius: 6px; padding: 6px 8px; font: inherit; }
+  input:focus { outline: none; border-color: #4c6fff; }
+  .row { display: flex; gap: 6px; margin-top: 10px; }
+  button { flex: 1; background: #262b36; color: #e8eaf0; border: 1px solid #333a48; border-radius: 6px; padding: 7px 8px; font: inherit; cursor: pointer; }
+  button:hover { background: #2e3440; }
+  button.primary { background: #4467ff; border-color: #4467ff; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .tab { background: #1a1e26; border: 1px solid #2c313c; border-radius: 6px; padding: 8px; margin-top: 8px; }
+  .tab .url { color: #7fb0ff; word-break: break-all; font-size: 12px; }
+  .tab .ttl { font-weight: 600; margin-bottom: 2px; }
+  .tab .x { background: none; border: none; color: #9aa3b2; cursor: pointer; padding: 0 2px; margin-left: 6px; font-size: 13px; }
+  .tab .x:hover { color: #f85149; }
+  .msg { margin-top: 8px; font-size: 12px; min-height: 16px; }
+  .msg.err { color: #f85149; }
+  .msg.ok { color: #3fb950; }
+  .hint { margin-top: 8px; font-size: 11px; color: #7d8595; }
+  /* Phase 3 slice A: approval gate */
+  button.approve { background: #238636; border-color: #238636; color: #fff; }
+  button.reject { background: #b62324; border-color: #b62324; color: #fff; }
+  .gatecard { border-color: #d29922 !important; }
+  /* v0.9.50: split-button attach — main = panel's current agent; ▾ (lower right) = pick another */
+  .attach_wrap { position: relative; display: inline-flex; flex: 1; }
+  #attach_caret { flex: none; border-left: 1px solid #333a48; border-radius: 0 6px 6px 0; padding: 7px 9px; font-size: 12px; line-height: 1; }
+  #agent_menu { position: absolute; bottom: calc(100% + 4px); right: 0; z-index: 5; min-width: 150px; background: #1d2027; border: 1px solid #333a48; border-radius: 6px; box-shadow: 0 -4px 14px rgba(0,0,0,.5); padding: 4px 0; }
+  #agent_menu div { padding: 6px 12px; cursor: pointer; white-space: nowrap; font-size: 13px; }
+  #agent_menu div:hover { background: #2e3440; }
+  #agent_menu div.cur::after { content: " ✓"; color: #7fb0ff; }
+</style>
+</head>
+<body>
+  <h1><span class="dot" id="dot"></span> Hapi Chrome Bridge <span id="v" style="color:#7d8595;font-weight:400"></span><button id="gear" title="Settings — approved sites & gate mode (Phase 3 slice C)" style="margin-left:auto;flex:none;padding:2px 9px">⚙</button></h1>
+
+  <div id="stopbox" style="display:none;margin-bottom:6px;padding:8px;border:1px solid #f85149;border-radius:6px;background:#211013">
+    <label style="margin-top:0;color:#f8a0a0">Agent turn running — stop it here if the side panel is frozen</label>
+    <div class="tab" style="margin-top:4px"><span class="ttl" id="stopsession"></span></div>
+    <button id="stopturn" style="width:100%;margin-top:6px;background:#f85149;border-color:#f85149">⏹ Stop turn</button>
+  </div>
+
+  <label>Approval gate (state-changing ops)</label>
+  <div class="row" style="margin-top:4px">
+    <button id="gateauto" title="Agent acts without asking (default)">Auto</button>
+    <button id="gateask" title="Ask before every click/type/navigate on sites not on the allowlist">Ask first</button>
+  </div>
+
+  <div id="pendingbox"></div>
+
+  <div class="row">
+    <button id="openpanel" class="primary" title="Open the live activity panel (Phase 1)">Open panel</button>
+  </div>
+
+  <div class="row">
+    <span class="attach_wrap"><button id="attach">Attach this tab</button><button id="attach_caret" hidden title="Choose which agent owns this tab">▾</button><div id="agent_menu" hidden></div></span>
+    <button id="detach" disabled>Detach</button>
+  </div>
+
+  <div class="hint" id="statusline">status…</div>
+  <div id="tabs"></div>
+  <div class="msg" id="msg"></div>
+  <div class="hint">Attach grants the agent control of <b>that tab only</b> for this browser session. Nothing is stored outside this profile; traffic goes only to your configured bridge (Settings ⚙).</div>
+</body>
+<script src="popup.js"></script>
+</html>

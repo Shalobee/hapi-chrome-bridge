@@ -1,0 +1,23 @@
+# Hapi Chrome Bridge — systemd USER service template.
+# install_bridge.sh substitutes __REPO_DIR__, __PYTHON__ and __HAPI_BIND__, then installs this to
+# ~/.config/systemd/user/hapi-bridge.service (systemctl --user enable --now).
+#
+# Bind note: default 0.0.0.0 = reachable on your LAN (the normal case — the extension lives on
+# another machine). Same-machine installs: set HAPI_BIND=127.0.0.1 in .env BEFORE running the
+# installer (v0.9.61) — or edit the installed unit + daemon-reload. For loopback-only with a
+# remote browser, SSH-tunnel from the browser machine (see README security notes).
+
+[Unit]
+Description=Hapi Chrome Bridge (agent <-> browser tab-attach relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=__REPO_DIR__/.env
+ExecStart=__PYTHON__ bridge/server.py --bind __HAPI_BIND__ --port 16319 --log-file out/bridge-events.log
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

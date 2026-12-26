@@ -1,0 +1,122 @@
+# Hapi Chrome Bridge — turn backend definition: HERMES (M4 resident transport)
+#
+# This file IS the hermes backend — ConfigTurnBackend in turns.py executes it.
+# Lock-down fold 2026-10-24: the per-turn process is bridge/gateway_turn_runner.py, a thin
+# stdlib HTTP client that POSTs straight to the already-resident multiplexed gateway on :8642
+# instead of spawning `hermes chat` (interpreter + imports + WS connect ≈ 6-7s cold start).
+# The old CLI transport YAML was retired here — rollback = git checkout of this file from
+# commit 1ce6303 (checkpoint: M4 re-cutover verified live) + TURN_BACKEND flip. Probe results
+# behind the runner: references/m4-gateway-resident-transport.md in the hapi-chrome-bridge skill.
+#
+# kind stays `cli`: the relay's spawn/pump/stop machinery is transport-agnostic — it just
+# execs a process and reads stream-json lines from its stdout, which the runner emits.
+# Zero changes to server.py or turns.py (ROADMAP: YAML capability keeps agent-agnosticism).
+
+name: hermes
+kind: cli
+binary: python3                              # stdlib-only runner — any python3 works
+binary_fallback: /usr/bin/python3
+source_tag: tool                             # list filter param; the query below ALSO admits 'api_server' (probe 1 finding)
+
+frames:                                      # Hermes' real TUI kaomoji faces, at the CLI's tick
+  - "(｡•́︿•̀｡)"
+  - "(◔_◔)"
+  - "(¬‿¬)"
+  - "( •_•)>⌐■-■"
+  - "(⌐■_■)"
+  - "(´･_･`)"
+  - "◉_◉"
+  - "(°ロ°)"
+  - "( ˘⌣˘)♡"
+  - "ヽ(>∀<☆)☆"
+  - "٩(๑❛ᴗ❛๑)۶"
+  - "(⊙_⊙)"
+  - "(¬_¬)"
+  - "( ͡° ͜ʖ ͡°)"
+  - "ಠ_ಠ"
+frame_tick_ms: 2500
+
+command:                                     # argv for one turn — the runner speaks stream-json on stdout
+  - "bridge/gateway_turn_runner.py"
+  - "--session"
+  - "{session}"
+  - "--prompt"
+  - "{prompt}"
+  - "--base"
+  - "http://127.0.0.1:8642"                  # loopback-only listener; the gateway daemon is already resident (M4's whole point)
+  - "--prefix"
+  - "/p/hapi-panel"                          # profile routing — turns land in hapi-panel's store, never the default profile's
+  - "--keyfile"
+  - "~/.hermes/profiles/hapi-panel/.env"     # API_SERVER_KEY lives here (parse strips a stray trailing quote)
+  - "--statedb"
+  - "~/.hermes/profiles/hapi-panel/state.db"
+
+stream:                                      # identical rules to the retired CLI YAML — the runner emits CLI-compatible lines
+  line_format: json
+  rules:
+    - when: {type: tool_use}
+      emits:
+        - {kind: status, map: {phase: "$tool", tool: name}}
+        - {kind: tool_start, map: {tool: name, brief: "input|json[:160]"}}   # only dicts get dumped (hermes quirk)
+    - when: {type: tool_result, is_error: true}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: true, output: "output[:200]"}}
+    - when: {type: tool_result}
+      emits:
+        - {kind: tool_done, map: {tool: name, duration_ms: duration_ms, is_error: false, output: ""}}
+    - when: {type: text}
+      emits:
+        - {kind: text, map: {delta: text}}   # empty deltas dropped by the adapter (invariant)
+    - when: {type: result}
+      emits:
+        - {kind: done, map: {final_text: text, session_id: session_id}}       # terminal → stop reading
+
+sessions:                                    # hermes' durable store — the panel profile's own (isolated from default)
+  kind: sqlite
+  path: "~/.hermes/profiles/hapi-panel/state.db"
+  table: sessions                           # probed for the auto_archived column (fallback below)
+  queries:
+    list: "SELECT id, title FROM sessions WHERE (source=? OR source='api_server') AND archived=0 AND hidden=0"   # probe 1: API-created sessions land as source='api_server' — admit both so the dropdown sees them all
+    find_by_title: "SELECT id FROM sessions WHERE title=? AND archived=0 LIMIT 1"              # params [name]
+    history: "SELECT role, content, timestamp FROM messages WHERE session_id=? AND active=1 AND compacted=0 AND role IN ('user','assistant') AND content IS NOT NULL AND content != '' ORDER BY rowid DESC LIMIT ?"   # params [sid, limit]
+    rename: "UPDATE sessions SET title=? WHERE id=? AND archived=0"                            # params [new_title, sid]; ok iff rowcount>0
+    archive_hide: "UPDATE sessions SET archived = 1, auto_archived = 0, title = ? WHERE id=? AND archived=0"   # params [title, sid]
+    archive_hide_fallback: "UPDATE sessions SET archived = 1, title = ? WHERE id=? AND archived=0"             # used when `table` lacks auto_archived
+  archive_hide_title: "{name} (deleted)"
+
+# NO gateway_lock on purpose: the :8642 daemon is SHARED with the default profile — killing it as a
+# stop fallback would take down unrelated sessions. Stop chain here = kill runner process group +
+# interrupt_turn RPC below; probe 3A/3C showed the RPC (and native /v1/runs/{id}/stop) are what actually
+# cancel in-flight turns, and connection close alone is unreliable while a tool call runs silently.
+
+hermes_home: "~/.hermes/profiles/hapi-panel"   # profile home for the interrupt helper — same profile that runs turns
+interrupt_helper: "hermes_interrupt.py"        # PRIMARY stop path (v0.9.44 session.interrupt RPC) — unchanged from the retired CLI YAML
+
+models:                                      # M3 parity: same catalog + auto-load; picks ride as runner argv → session /model lock
+  model_flag: "--model"
+  provider_flag: "--provider"
+  cache_file: "~/.hermes/provider_models_cache.json"   # hermes-maintained per-provider lists — SAME source as Hermes Desktop's picker
+  config_file: "~/.hermes/profiles/hapi-panel/config.yaml"   # profile default (model.default / model.provider) for the "(default)" row — same profile that runs turns, so M3b auto-load resolves what will actually run
+  load_timeout_s: 600                       # v0.9.34 M3: max wait for an auto-load before aborting the turn (bumped 300→600: gemma-4-31b-qat@q4_0, 18GB over SMB, needs >5min cold)
+  sources:                                  # order here = order in the picker
+    # v0.9.76 field fix: was `from_cache: true` — hermes' provider_models_cache.json keys the
+    # box by its custom URL ("custom:http://...#hash"), so the "infernix" key was ALWAYS empty
+    # (picker row showed a bare header, no models, while the box was online). Now a keyed live
+    # fetch: /v1/models 401s without the API key (keyless fetches read "unreachable" in the
+    # picker). The key rides from the bridge .env BY VAR NAME — never inlined. No auto_load:
+    # infernix has no load API; its single model is always loaded.
+    - {provider: infernix, label: "Infernix (.102)", list_cmd: "/usr/bin/python3 <HOME>/AIprojects/Hermes/hapi-chrome-bridge/bridge/scripts/openai_models_tsv.py http://<LAN-IP>:1234/v1/models INFERNIX_API_KEY <HOME>/AIprojects/Hermes/hapi-chrome-bridge/.env", list_timeout_s: 20, list_cache_ttl_s: 3600}
+    # STALE-PROVIDER NOTE (2026-11-16): hermes' config still defines provider "lmstudio" → .102
+    # with an LM Studio model (unsloth/qwen3.8-27b@q4_k_m), but .102 is now the INFERnix box —
+    # the keyless fetch 401s, so this row reads "unreachable" even though the box is online.
+    # Left in place (matching hermes' real routing) until the stale provider is cleaned out of
+    # ~/.hermes/config.yaml — then delete this row too.
+    - {provider: lmstudio, label: "LM Studio (.102)", live_url: "http://<LAN-IP>:1234/api/v1/models", fallback_url: "http://<LAN-IP>:1234/v1/models", auto_load: true, load_url: "http://<LAN-IP>:1234/api/v1/models/load"}
+    # v0.9.76 field fix: was pointing at the dead MacBook (.108). hermes' REAL lmstudio2 provider
+    # is the 5080 box (<LAN-IP>:1234 — qwen3-vl-8b + qwen3.5-9b-coder per ~/.hermes/config.yaml);
+    # the picker row must mirror where the pick actually routes.
+    - {provider: lmstudio2, label: "LM Studio 2 (5080 .2.102)", live_url: "http://<LAN-IP>:1234/api/v1/models", fallback_url: "http://<LAN-IP>:1234/v1/models", auto_load: true, load_url: "http://<LAN-IP>:1234/api/v1/models/load"}
+    - {provider: openrouter, label: "OpenRouter", from_cache: true}
+    - {provider: gemini, label: "Google AI Studio", from_cache: true}
+    - {provider: ollama-cloud, label: "Ollama Cloud", from_cache: true}
+    - {provider: opencode-free, label: "Opencode Free", from_cache: true}
