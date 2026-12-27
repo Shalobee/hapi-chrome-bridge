@@ -105,17 +105,17 @@ models:                                      # M3 parity: same catalog + auto-lo
     # fetch: /v1/models 401s without the API key (keyless fetches read "unreachable" in the
     # picker). The key rides from the bridge .env BY VAR NAME — never inlined. No auto_load:
     # infernix has no load API; its single model is always loaded.
-    - {provider: infernix, label: "Infernix (.102)", list_cmd: "/usr/bin/python3 <HOME>/AIprojects/Hermes/hapi-chrome-bridge/bridge/scripts/openai_models_tsv.py http://<LAN-IP>:1234/v1/models INFERNIX_API_KEY <HOME>/AIprojects/Hermes/hapi-chrome-bridge/.env", list_timeout_s: 20, list_cache_ttl_s: 3600}
+    - {provider: infernix, label: "Infernix (.102)", list_cmd: "/usr/bin/python3 <INSTALL_DIR>/bridge/scripts/openai_models_tsv.py http://INFERNIX-HOST:1234/v1/models INFERNIX_API_KEY <INSTALL_DIR>/.env", list_timeout_s: 20, list_cache_ttl_s: 3600}
     # STALE-PROVIDER NOTE (2026-11-16): hermes' config still defines provider "lmstudio" → .102
     # with an LM Studio model (unsloth/qwen3.8-27b@q4_k_m), but .102 is now the INFERnix box —
     # the keyless fetch 401s, so this row reads "unreachable" even though the box is online.
     # Left in place (matching hermes' real routing) until the stale provider is cleaned out of
     # ~/.hermes/config.yaml — then delete this row too.
-    - {provider: lmstudio, label: "LM Studio (.102)", live_url: "http://<LAN-IP>:1234/api/v1/models", fallback_url: "http://<LAN-IP>:1234/v1/models", auto_load: true, load_url: "http://<LAN-IP>:1234/api/v1/models/load"}
+    - {provider: lmstudio, label: "LM Studio (.102)", live_url: "http://INFERNIX-HOST:1234/api/v1/models", fallback_url: "http://INFERNIX-HOST:1234/v1/models", auto_load: true, load_url: "http://INFERNIX-HOST:1234/api/v1/models/load"}
     # v0.9.76 field fix: was pointing at the dead MacBook (.108). hermes' REAL lmstudio2 provider
-    # is the 5080 box (<LAN-IP>:1234 — qwen3-vl-8b + qwen3.5-9b-coder per ~/.hermes/config.yaml);
+    # is the 5080 box (GPU-BOX-HOST:1234 — qwen3-vl-8b + qwen3.5-9b-coder per ~/.hermes/config.yaml);
     # the picker row must mirror where the pick actually routes.
-    - {provider: lmstudio2, label: "LM Studio 2 (5080 .2.102)", live_url: "http://<LAN-IP>:1234/api/v1/models", fallback_url: "http://<LAN-IP>:1234/v1/models", auto_load: true, load_url: "http://<LAN-IP>:1234/api/v1/models/load"}
+    - {provider: lmstudio2, label: "LM Studio 2 (5080 .2.102)", live_url: "http://GPU-BOX-HOST:1234/api/v1/models", fallback_url: "http://GPU-BOX-HOST:1234/v1/models", auto_load: true, load_url: "http://GPU-BOX-HOST:1234/api/v1/models/load"}
     - {provider: openrouter, label: "OpenRouter", from_cache: true}
     - {provider: gemini, label: "Google AI Studio", from_cache: true}
     - {provider: ollama-cloud, label: "Ollama Cloud", from_cache: true}

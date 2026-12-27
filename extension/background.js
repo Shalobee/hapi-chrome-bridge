@@ -2640,7 +2640,7 @@ async function visualCursorMove(tabId, x, y, speed) {
     }
     // v0.9.84: distance-adaptive glide = roughly constant velocity (~1.1 ms/px, clamped 260-650 ms,
     // then x SPEED). A fixed duration made long sweeps blur and short hops read as a teleport
-    // (the user: "the first 2 seemed too fast"). Far moves now take longer, short moves stay snappy.
+    // (user: "the first 2 seemed too fast"). Far moves now take longer, short moves stay snappy.
     const DIST = Math.hypot(X - SX, Y - SY);
     const MOVE_MS = Math.max(260, Math.min(650, Math.round(DIST * 1.1))) * SPEED;
     // Force a reflow to COMMIT the start position as the animation's start, then apply the
@@ -2670,7 +2670,7 @@ async function visualCursorPulse(tabId, x, y, speed) {
     ring.style.transition = 'transform ' + P + 's ease-out, opacity ' + P + 's ease-out';
     ring.style.transform = 'scale(2.3)'; ring.style.opacity = '0';
     // v0.9.82: linger noticeably longer after the click, then FADE out instead of a hard
-    // .remove() at 950ms (the user: "the cursor lingers a bit quick"). DWELL = fully-visible
+    // .remove() at 950ms (user: "the cursor lingers a bit quick"). DWELL = fully-visible
     // hold after the pulse; FADE = gentle opacity-out. Timer id tracked so a new move cancels it.
     const DWELL = ${Math.round(1500 * s)}, FADE = ${Math.round(350 * s)};
     if (window.__hapiCursorRemoveT) clearTimeout(window.__hapiCursorRemoveT);

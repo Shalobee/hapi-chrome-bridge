@@ -3,7 +3,7 @@
 // no chrome APIs, importScripts'd into the SW, functions land in the global scope.
 //
 // Why: cdpTypeRealKeys fired per-char key events with ZERO inter-key delay, so even
-// the human-visible path finished in a blink (the user: "the moving cursor is rarely seen").
+// the human-visible path finished in a blink (user: "the moving cursor is rarely seen").
 // The delay math lives here — SEEDed so an op's cadence is reproducible from its args
 // (the same text + speed replays the same rhythm; tests pin exact numbers).
 // The hit-test guard expression lives here too: a click that lands on a covering

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # sync_extension_5080.sh — push the canonical extension/ to the 5080 box (the user-PC) load path.
-# The 5080 (<LAN-IP>, kids VLAN) runs Chrome with the Hapi extension unpacked at
+# The 5080 (GPU-BOX-HOST, kids VLAN) runs Chrome with the Hapi extension unpacked at
 #   C:\AIprojects\Chrome extension\extension\
 # This script mirrors canonical extension/ there and md5-verifies the two hot files.
 # After running, Chrome needs a ↻ on chrome://extensions for the new code to go live.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-HOST="the user@<LAN-IP>"
+HOST="the user@GPU-BOX-HOST"
 DEST="C:/AIprojects/Chrome extension/extension"
 ssh -o BatchMode=yes "$HOST" "if not exist \"${DEST//\//\\}\" mkdir \"${DEST//\//\\}\" && mkdir \"${DEST//\//\\}\\icons\" 2>nul"
 scp -q "$REPO"/extension/*.js "$REPO"/extension/*.html "$REPO"/extension/manifest.json "$HOST:$DEST/"

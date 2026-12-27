@@ -186,10 +186,10 @@ def main():
     # 11. P12 (v0.9.70): upload_file — CDP DOM.setFileInputFiles on a real <input type=file>.
     # The page is served from a scratch dir under the Windows mount (a CIFS share of
     # C:\Users\the user) over the LAN, so Windows Chrome can both LOAD the page
-    # (http://<LAN-IP>:<port>/) and READ the file at its C:\Users\the user\... path.
+    # (http://BRIDGE-HOST:<port>/) and READ the file at its C:\Users\the user\... path.
     # Pre-fix this probe FAILS with "unknown op: upload_file" (the op fell through to
     # the in-page makeCommand switch).
-    LAN_IP = "<LAN-IP>"
+    LAN_IP = "BRIDGE-HOST"
     scratch = os.path.join("/mnt/windows", "AIprojects", "Hermes", f"hapi_p12_{ts}")
     os.makedirs(scratch, exist_ok=True)
     with open(os.path.join(scratch, "upload_test.html"), "w") as f:
@@ -220,7 +220,7 @@ def main():
         # upload: run raw so a failure's stderr (e.g. "unknown op: upload_file"
         # pre-fix) lands in the probe detail instead of being swallowed as {}.
         up_p = subprocess.run(CLI + ["upload", "--tab", str(p12_tab), "--selector", "input[type=file]",
-                                     "--file", f"C:\\Users\\the user\\AIprojects\\Hermes\\hapi_p12_{ts}\\scratch.txt"],
+                                     "--file", f"/tmp\\hapi_p12_{ts}\\scratch.txt"],
                               capture_output=True, text=True, timeout=60)
         out = (up_p.stdout or "").strip()
         try:

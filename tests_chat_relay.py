@@ -1207,10 +1207,10 @@ async def t30_opencode_backend_yaml(bridge, tmp, tasks):
         assert OC.mirror_cwds(["cwd-task-a", "cwd-task-b", "cwd-task-x", "missing-task"]) == \
             {"cwd-task-a": "", "cwd-task-b": "/opt/proj/b"}, OC.mirror_cwds(["cwd-task-a", "cwd-task-b"])
         # set: the Windows path is literal data (the bridge runs on the Pi; the value targets the Windows box)
-        ok, info = OC.set_session_cwd("cwd-task-a", "C:\\Users\\the user\\opencode-workspaces\\myproj")
-        assert ok and info == "C:\\Users\\the user\\opencode-workspaces\\myproj", (ok, info)
+        ok, info = OC.set_session_cwd("cwd-task-a", "<WORKSPACE_DIR>\\myproj")
+        assert ok and info == "<WORKSPACE_DIR>\\myproj", (ok, info)
         row = _sqlite3.connect(db2).execute("SELECT cwd FROM sessions WHERE id='ses_cwda'").fetchone()
-        assert row and row[0] == "C:\\Users\\the user\\opencode-workspaces\\myproj", row
+        assert row and row[0] == "<WORKSPACE_DIR>\\myproj", row
         # clear: empty cwd NULLs the column (turns fall back to task_cwd's default workspace)
         ok, info = OC.set_session_cwd("cwd-task-a", "")
         assert ok and info == "", (ok, info)
@@ -1924,11 +1924,11 @@ async def t44_task_cwd_set_frame(bridge, tmp, tasks):
     assert "cwd" not in by["hermes-task-44"], f"only opencode entries carry .cwd: {by.get('hermes-task-44')}"
 
     # (2) set: Windows path as literal data → ok + echo + mirror row updated
-    await ext.inbox.put(json.dumps({"t": "task_cwd_set", "session": "oc-set-task", "cwd": "C:\\Users\\the user\\opencode-workspaces\\myproj"}))
+    await ext.inbox.put(json.dumps({"t": "task_cwd_set", "session": "oc-set-task", "cwd": "<WORKSPACE_DIR>\\myproj"}))
     f = await wait_for_frame(ext, lambda f: f.get("t") == "task_cwd_set" and f.get("session") == "oc-set-task" and f.get("ok") is True)
-    assert f.get("cwd") == "C:\\Users\\the user\\opencode-workspaces\\myproj", f
+    assert f.get("cwd") == "<WORKSPACE_DIR>\\myproj", f
     row = sqlite3.connect(str(tmp / "oc-mirror.db")).execute("SELECT cwd FROM sessions WHERE id='ses_oc44a'").fetchone()
-    assert row and row[0] == "C:\\Users\\the user\\opencode-workspaces\\myproj", row
+    assert row and row[0] == "<WORKSPACE_DIR>\\myproj", row
 
     # (3) clear: empty cwd → ok + "" + mirror row NULLed (falls back to the default workspace)
     await ext.inbox.put(json.dumps({"t": "task_cwd_set", "session": "oc-clear-task", "cwd": ""}))
@@ -1950,7 +1950,7 @@ async def t44_task_cwd_set_frame(bridge, tmp, tasks):
     # (6) payload reflects the set value on the next chat_list
     await ext.inbox.put(json.dumps({"t": "chat_list"}))
     await wait_for_frame(ext, lambda f: f.get("t") == "chat_tasks" and any(
-        e.get("title") == "oc-set-task" and e.get("cwd") == "C:\\Users\\the user\\opencode-workspaces\\myproj"
+        e.get("title") == "oc-set-task" and e.get("cwd") == "<WORKSPACE_DIR>\\myproj"
         for e in f.get("tasks", [])), what="chat_tasks carries the set cwd", timeout=10)
     await ext.close()
 

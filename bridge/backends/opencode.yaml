@@ -72,7 +72,7 @@ models:                                     # panel picker — same live LM Stud
     # the picker showed "unreachable" and opencode had NO model rows at all. Now a keyed fetch
     # via the helper (key read from .env BY VAR NAME). Provider KEY stays "lmstudio" — that's
     # what `--provider` must send. No auto_load: infernix has no load API, model always loaded.
-    - {provider: lmstudio, label: "Infernix (.102)", list_cmd: "/usr/bin/python3 <HOME>/AIprojects/Hermes/hapi-chrome-bridge/bridge/scripts/openai_models_tsv.py http://<LAN-IP>:1234/v1/models INFERNIX_API_KEY <HOME>/AIprojects/Hermes/hapi-chrome-bridge/.env", list_timeout_s: 20, list_cache_ttl_s: 3600}
+    - {provider: lmstudio, label: "Infernix (.102)", list_cmd: "/usr/bin/python3 <INSTALL_DIR>/bridge/scripts/openai_models_tsv.py http://INFERNIX-HOST:1234/v1/models INFERNIX_API_KEY <INSTALL_DIR>/.env", list_timeout_s: 20, list_cache_ttl_s: 3600}
     # Matches opencode.json's second provider (the dead .108 MacBook) — left in place so the
     # picker mirrors the agent's real routing; shows "unreachable" while the box is gone.
-    - {provider: lmstudio2, label: "LM Studio 2 (MacBook)", live_url: "http://<LAN-IP>:1234/api/v1/models", fallback_url: "http://<LAN-IP>:1234/v1/models", auto_load: true, load_url: "http://<LAN-IP>:1234/api/v1/models/load"}
+    - {provider: lmstudio2, label: "LM Studio 2 (MacBook)", live_url: "http://BRIDGE-HOST:1234/api/v1/models", fallback_url: "http://BRIDGE-HOST:1234/v1/models", auto_load: true, load_url: "http://BRIDGE-HOST:1234/api/v1/models/load"}

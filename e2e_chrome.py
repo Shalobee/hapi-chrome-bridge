@@ -69,7 +69,7 @@ async def eval_in(ws_url: str, expr: str, timeout: float = 20.0):
 
 def main() -> int:
     # ---- isolated test bridge (never touches production 16319) ----
-    TOKEN = open("<HOME>/AIprojects/Hermes/hapi-chrome-bridge/.hapi_token").read().strip()
+    TOKEN = open("<INSTALL_DIR>/.hapi_token").read().strip()
     root = os.path.dirname(os.path.abspath(__file__))
 
     # Test-only extension copy: identical code, but with an EXPLICIT host

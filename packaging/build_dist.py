@@ -55,8 +55,8 @@ shutil.copytree(REPO / "extension", DIST / "extension")
 for y in ("bridge/backends/hermes.yaml", "bridge/backends/opencode.yaml"):
     p = DIST / y
     t = p.read_text()
-    t = t.replace('<LAN-IP>', 'YOUR-LM-STUDIO-IP')
-    t = t.replace('<LAN-IP>', 'YOUR-LM-STUDIO-IP-2')
+    t = t.replace('INFERNIX-HOST', 'YOUR-LM-STUDIO-IP')
+    t = t.replace('BRIDGE-HOST', 'YOUR-LM-STUDIO-IP-2')
     t = t.replace('"LM Studio (.102)"', '"LM Studio (box 1)"')
     t = t.replace('"LM Studio 2 (MacBook)"', '"LM Studio (box 2)"')
     p.write_text(t)

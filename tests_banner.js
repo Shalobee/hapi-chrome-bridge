@@ -280,7 +280,7 @@ ok("T24 who = msg.owner stamped by the CLI (no new server stamp); config gate wi
   assert.ok(/ctx\.bannerOn !== false/.test(BG), "run-frame banner:false honored");
 });
 
-// ---- v0.9.102 exact-Claude shape (the user: whole-WINDOW frame, pill FLUSH to the top) ----
+// ---- v0.9.102 exact-Claude shape (user: whole-WINDOW frame, pill FLUSH to the top) ----
 const BAN_SRC = fs.readFileSync(path.join(__dirname, "extension", "banner.js"), "utf8");
 ok("T25 whole-window frame: blue inset border over the viewport, pointer-events none, overlay-tagged", () => {
   const e = ban.bannerInjectExpr({ who: "x" });

@@ -26,7 +26,7 @@ Input is delivered via `chrome.debugger` (CDP) — the same mechanism Claude in 
                                                        └──────────────────────────────────────────────────┘
 ```
 
-**One extension connection at a time** (newest wins). The CLI is a **stateless peer** — each command opens, authenticates, runs, closes. Chat turns run as background processes the bridge supervises; stop = interrupt RPC first, process-group kill as bounded fallback.
+**One extension connection by default; opt-in multi-browser** (`HAPI_MAX_BROWSERS=2+`, see Multiple browsers below). The CLI is a **stateless peer** — each command opens, authenticates, runs, closes. Chat turns run as background processes the bridge supervises; stop = interrupt RPC first, process-group kill as bounded fallback.
 
 ## Security model (read this)
 
@@ -70,7 +70,7 @@ Audit trail: `hello_rejected`, `pair_fail`, `pairing_locked`, `enrolled`, `cred_
 
 ## Quickstart
 
-Full steps in [INSTALL.md](INSTALL.md). TL;DR:
+Full steps in [INSTALL.md](INSTALL.md). Host names in this repo (`BRIDGE-HOST`, `INFERNIX-HOST`, `GPU-BOX-HOST`, `<INSTALL_DIR>`, `<HOME>`) are placeholders — a private deployment's real LAN hosts/paths were scrubbed before publishing; substitute your own. TL;DR:
 
 ```bash
 git clone <this-repo> hapi-chrome-bridge && cd hapi-chrome-bridge
@@ -264,9 +264,15 @@ their own `client`. Revoking a browser (`hapi revoke <client_id>`) cuts it off i
 
 ## Testing
 
+Release bar: **every fix ships with a test that fails without the fix** (red-first — proven failing at the base commit in a git worktree), behavioral fakes over source-regex assertions, and a full 149-check end-to-end suite against real headless Chromium on an isolated bridge before any release.
+
 ```bash
+python3 tests_release_e2e.py   # 149 checks — real headless Chromium, isolated bridge (the release gate)
+node tests_group_churn.js      # 42 checks — attach/detach race suite, both SW modes
 python3 tests_chat_relay.py    # 42/42 — in-process fake extension + backends, no browser needed
 node tests_gate.js             # approval-gate unit checks (pure JS)
+# (plus per-subsystem suites: banner, holds, inputvis, offscreen, offparity, typecancel,
+#  takeover, reconcile, retry-timeout, mcp-stdio — see CHANGELOG for what each one pins shut)
 # live smoke test on a scratch port (never touches the running service):
 HAPI_TOKEN=test-token-123 python3 bridge/server.py --bind 127.0.0.1 --port 16320 &
 HAPI_URL=ws://127.0.0.1:16320 HAPI_TOKEN=test-token-123 python3 selftest.py

@@ -316,21 +316,21 @@ def test_yaml_wiring():
     h = yaml.safe_load((HERE / "bridge" / "backends" / "hermes.yaml").read_text())
     src = {s["provider"]: s for s in h["models"]["sources"]}
     check("hermes yaml: infernix is a keyed list_cmd now (not from_cache)",
-          src["infernix"].get("list_cmd", "").endswith("INFERNIX_API_KEY <HOME>/AIprojects/Hermes/hapi-chrome-bridge/.env")
+          src["infernix"].get("list_cmd", "").endswith("INFERNIX_API_KEY <INSTALL_DIR>/.env")
           and "openai_models_tsv.py" in src["infernix"]["list_cmd"]
-          and "http://<LAN-IP>:1234/v1/models" in src["infernix"]["list_cmd"]
+          and "http://INFERNIX-HOST:1234/v1/models" in src["infernix"]["list_cmd"]
           and not src["infernix"].get("from_cache"),
           f"src={src['infernix']!r}")
     check("hermes yaml: infernix has no auto_load (no load API on infernix)",
           not src["infernix"].get("auto_load") and not src["infernix"].get("load_url"),
           f"src={src['infernix']!r}")
     check("hermes yaml: lmstudio2 points at the real 5080 box (.2.102), not the dead MacBook",
-          src["lmstudio2"].get("live_url") == "http://<LAN-IP>:1234/api/v1/models",
+          src["lmstudio2"].get("live_url") == "http://GPU-BOX-HOST:1234/api/v1/models",
           f"src={src['lmstudio2']!r}")
     o = yaml.safe_load((HERE / "bridge" / "backends" / "opencode.yaml").read_text())
     osrc = {s["provider"]: s for s in o["models"]["sources"]}
     check("opencode yaml: lmstudio key kept (that's what --provider must send) but keyed fetch",
-          osrc["lmstudio"].get("list_cmd", "").endswith("INFERNIX_API_KEY <HOME>/AIprojects/Hermes/hapi-chrome-bridge/.env")
+          osrc["lmstudio"].get("list_cmd", "").endswith("INFERNIX_API_KEY <INSTALL_DIR>/.env")
           and "openai_models_tsv.py" in osrc["lmstudio"]["list_cmd"]
           and osrc["lmstudio"].get("label") == "Infernix (.102)",
           f"src={osrc['lmstudio']!r}")
