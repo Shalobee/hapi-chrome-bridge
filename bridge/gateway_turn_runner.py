@@ -101,9 +101,16 @@ def save_sidmap(m: dict) -> None:
 
 
 def _sid_exists(statedb: str, sid: str) -> bool:
+    """Map-entry validity probe. v0.9.110: MUST reject archived rows. A panel delete is
+    archive + rename to '<title> (deleted)' — the row STAYS in state.db. 2026-12-27 incident:
+    every 'Hermes N' sidmap entry pointed at an archived=1 row, so every turn (and every
+    /model lock) silently targeted the dead session while the panel showed a fresh same-name one."""
     try:
         con = sqlite3.connect(f"file:{os.path.expanduser(statedb)}?mode=ro", uri=True, timeout=2)
-        row = con.execute("SELECT 1 FROM sessions WHERE id=?", (sid,)).fetchone()
+        try:
+            row = con.execute("SELECT 1 FROM sessions WHERE id=? AND archived=0", (sid,)).fetchone()
+        except sqlite3.OperationalError:   # store predates the archived column — existence is the best signal
+            row = con.execute("SELECT 1 FROM sessions WHERE id=?", (sid,)).fetchone()
         con.close()
         return bool(row)
     except Exception:
@@ -149,11 +156,16 @@ def resolve_sid(name: str, statedb: str, findsql: str, base: str, prefix: str, k
     if sid:
         m.pop(name, None)   # stale entry (session gone) — re-resolve below
 
-    # 2. Title lookup in the profile store (mirrors --continue).
+    # 2. Title lookup in the profile store (mirrors --continue). v0.9.110: when several rows
+    #    share a title, prefer the LIVE one — non-ended first, then most recently active.
     row = None
     try:
         con = sqlite3.connect(f"file:{os.path.expanduser(statedb)}?mode=ro", uri=True, timeout=2)
-        row = con.execute(findsql, (name,)).fetchone()
+        try:
+            row = con.execute(findsql, (name,)).fetchone()
+        except sqlite3.OperationalError:
+            # Store lacks columns the preference ordering names (end_reason/last_activity_at).
+            row = con.execute(findsql.split(" ORDER BY ")[0].rstrip() + " LIMIT 1", (name,)).fetchone()
         con.close()
     except Exception:
         pass   # store unreadable -> fall through to API create
@@ -175,6 +187,11 @@ def resolve_sid(name: str, statedb: str, findsql: str, base: str, prefix: str, k
     return sid
 
 
+def emit(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()   # the relay reads line-by-line; a buffered delta is a dead panel
+
+
 def write_run_sidecar(task: str, run_id: str, sid: str) -> None:
     """Park the live run id for the native /v1/runs/{id}/stop endpoint + debugging."""
     try:
@@ -194,7 +211,8 @@ def main() -> int:
     ap.add_argument("--prefix", default="/p/hapi-panel")  # profile routing prefix
     ap.add_argument("--keyfile", required=True)          # profile .env holding API_SERVER_KEY
     ap.add_argument("--statedb", required=True)          # profile state.db (title lookup)
-    ap.add_argument("--findsql", default="SELECT id FROM sessions WHERE title=? AND archived=0 LIMIT 1")
+    ap.add_argument("--findsql", default="SELECT id FROM sessions WHERE title=? AND archived=0"
+                                        " ORDER BY (end_reason IS NOT NULL), last_activity_at DESC LIMIT 1")
     ap.add_argument("--model", default="")               # panel model pick (M3 parity, best-effort lock)
     ap.add_argument("--provider", default="")
     args = ap.parse_args()
@@ -210,15 +228,37 @@ def main() -> int:
         print(f"gateway runner: session resolution failed for {args.session!r}: {e}", file=sys.stderr)
         return 3
 
-    # M3 parity (best-effort): user-issued /model lock always wins over static route config.
+    # M3 parity: user-issued /model lock wins over static route config. v0.9.110 (lock
+    # provability — 2026-12-27 incident): failure used to be a stderr line captured nowhere and
+    # the turn silently ran the session default. Now: one retry WITHOUT provider (provider
+    # strings drift), then a machine-readable model_lock_failed line on the stream (the bridge
+    # turns it into a panel notice). A successful lock echoes the session's applied model as a
+    # model_applied line so the panel can prove WHICH model the gateway session actually holds.
+    # The turn never blocks on the lock either way.
     if args.model.strip():
-        body = {"model": args.model.strip()}
+        model = args.model.strip()
+        body = {"model": model}
         if args.provider.strip():
             body["provider"] = args.provider.strip()
+        detail, lock_data = "", None
         try:
-            api(args.base, args.prefix, "POST", f"/api/sessions/{sid}/model", key, body=body)
+            _, lock_data = api(args.base, args.prefix, "POST", f"/api/sessions/{sid}/model", key, body=body)
         except Exception as e:
-            print(f"gateway runner: model lock for {args.model!r} failed ({e}); continuing on session default",
+            detail = str(e)
+            try:   # provider is a routing hint, not load-bearing for the lock — retry bare
+                _, lock_data = api(args.base, args.prefix, "POST", f"/api/sessions/{sid}/model", key,
+                                   body={"model": model})
+                detail = ""
+            except Exception as e2:
+                detail = f"{detail} ; providerless retry: {e2}"
+        if isinstance(lock_data, dict):
+            sess = lock_data.get("session") if isinstance(lock_data.get("session"), dict) else lock_data
+            applied = str(sess.get("model") or "")
+            if applied:
+                emit({"type": "model_applied", "model": applied})
+        if detail:
+            emit({"type": "model_lock_failed", "model": model, "detail": detail[:200]})
+            print(f"gateway runner: model lock for {model!r} failed ({detail[:200]}); continuing on session default",
                   file=sys.stderr)
 
     body = {"stream": True, "messages": [{"role": "user", "content": args.prompt}]}
@@ -228,10 +268,6 @@ def main() -> int:
         args.base + args.prefix + "/v1/chat/completions", data=json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                  "X-Hermes-Session-Id": sid}, method="POST")
-
-    def emit(obj: dict) -> None:
-        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
-        sys.stdout.flush()   # the relay reads line-by-line; a buffered delta is a dead panel
 
     run_id = ""
     tool_started: dict[str, float] = {}   # toolCallId -> t (for real duration_ms on done)

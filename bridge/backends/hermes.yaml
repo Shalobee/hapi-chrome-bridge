@@ -67,6 +67,15 @@ stream:                                      # identical rules to the retired CL
     - when: {type: text}
       emits:
         - {kind: text, map: {delta: text}}   # empty deltas dropped by the adapter (invariant)
+    # v0.9.110 model-lock provability: the runner's machine-readable lock outcome lines become
+    # normalized events; server.py turns them into panel frames — a failed pick must never be a
+    # silent session-default run (2026-12-27 incident).
+    - when: {type: model_lock_failed}
+      emits:
+        - {kind: model_lock_failed, map: {model: model, detail: detail}}
+    - when: {type: model_applied}
+      emits:
+        - {kind: model_applied, map: {model: model}}
     - when: {type: result}
       emits:
         - {kind: done, map: {final_text: text, session_id: session_id}}       # terminal → stop reading

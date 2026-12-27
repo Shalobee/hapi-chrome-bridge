@@ -1207,10 +1207,10 @@ async def t30_opencode_backend_yaml(bridge, tmp, tasks):
         assert OC.mirror_cwds(["cwd-task-a", "cwd-task-b", "cwd-task-x", "missing-task"]) == \
             {"cwd-task-a": "", "cwd-task-b": "/opt/proj/b"}, OC.mirror_cwds(["cwd-task-a", "cwd-task-b"])
         # set: the Windows path is literal data (the bridge runs on the Pi; the value targets the Windows box)
-        ok, info = OC.set_session_cwd("cwd-task-a", "<WORKSPACE_DIR>\\myproj")
-        assert ok and info == "<WORKSPACE_DIR>\\myproj", (ok, info)
+        ok, info = OC.set_session_cwd("cwd-task-a", "<WORKSPACE_DIR>")
+        assert ok and info == "<WORKSPACE_DIR>", (ok, info)
         row = _sqlite3.connect(db2).execute("SELECT cwd FROM sessions WHERE id='ses_cwda'").fetchone()
-        assert row and row[0] == "<WORKSPACE_DIR>\\myproj", row
+        assert row and row[0] == "<WORKSPACE_DIR>", row
         # clear: empty cwd NULLs the column (turns fall back to task_cwd's default workspace)
         ok, info = OC.set_session_cwd("cwd-task-a", "")
         assert ok and info == "", (ok, info)
@@ -1924,11 +1924,11 @@ async def t44_task_cwd_set_frame(bridge, tmp, tasks):
     assert "cwd" not in by["hermes-task-44"], f"only opencode entries carry .cwd: {by.get('hermes-task-44')}"
 
     # (2) set: Windows path as literal data → ok + echo + mirror row updated
-    await ext.inbox.put(json.dumps({"t": "task_cwd_set", "session": "oc-set-task", "cwd": "<WORKSPACE_DIR>\\myproj"}))
+    await ext.inbox.put(json.dumps({"t": "task_cwd_set", "session": "oc-set-task", "cwd": "<WORKSPACE_DIR>"}))
     f = await wait_for_frame(ext, lambda f: f.get("t") == "task_cwd_set" and f.get("session") == "oc-set-task" and f.get("ok") is True)
-    assert f.get("cwd") == "<WORKSPACE_DIR>\\myproj", f
+    assert f.get("cwd") == "<WORKSPACE_DIR>", f
     row = sqlite3.connect(str(tmp / "oc-mirror.db")).execute("SELECT cwd FROM sessions WHERE id='ses_oc44a'").fetchone()
-    assert row and row[0] == "<WORKSPACE_DIR>\\myproj", row
+    assert row and row[0] == "<WORKSPACE_DIR>", row
 
     # (3) clear: empty cwd → ok + "" + mirror row NULLed (falls back to the default workspace)
     await ext.inbox.put(json.dumps({"t": "task_cwd_set", "session": "oc-clear-task", "cwd": ""}))
@@ -1950,7 +1950,7 @@ async def t44_task_cwd_set_frame(bridge, tmp, tasks):
     # (6) payload reflects the set value on the next chat_list
     await ext.inbox.put(json.dumps({"t": "chat_list"}))
     await wait_for_frame(ext, lambda f: f.get("t") == "chat_tasks" and any(
-        e.get("title") == "oc-set-task" and e.get("cwd") == "<WORKSPACE_DIR>\\myproj"
+        e.get("title") == "oc-set-task" and e.get("cwd") == "<WORKSPACE_DIR>"
         for e in f.get("tasks", [])), what="chat_tasks carries the set cwd", timeout=10)
     await ext.close()
 
@@ -2085,9 +2085,387 @@ async def t49_steer_no_model_clears_stale(bridge, tmp, tasks):
     assert name not in bridge.chat_steer_model, f"no-model steer should CLEAR the pick on {name!r}: {bridge.chat_steer_model}"
 
 
+# ---- v0.9.109 panel dead-display wedge (PANEL_STUCK_PLAN.md T50-T53) ----
+async def t50_stop_no_turn_ack_no_poison(bridge, tmp, tasks):
+    """T50 (P-A + P-B): stop while NOTHING is running must answer chat_stop_ack
+    {killed:false} on the panel socket and must NOT poison the chat_stopped set —
+    the NEXT turn's done frame must not carry stopped:true (RC3: 5 no-op stop clicks
+    stamped "stopped by user" onto the next complete reply)."""
+    ext = await connect(bridge, "ext", tasks=tasks)
+    panel = await connect(bridge, "panel", name="side-panel", tasks=tasks)
+    await panel.inbox.put(json.dumps({"t": "chat_stop", "session": "poison-test"}))
+    ack = await wait_for_frame(panel, lambda f: f.get("t") == "chat_stop_ack"
+                               and f.get("session") == "poison-test", what="chat_stop_ack")
+    assert ack.get("killed") is False, ack
+    await ext.inbox.put(json.dumps({"t": "chat", "session": "poison-test", "text": "next turn"}))
+    done = await wait_for_frame(ext, lambda f: f.get("t") == "chat_reply" and f.get("done")
+                                and f.get("session") == "poison-test", what="next done frame", timeout=10)
+    assert done.get("full") == "final answer for: next turn", done
+    assert not done.get("stopped"), f"no-op stop poisoned chat_stopped; done frame: {done}"
+
+
+async def t51_turn_state_bridge_truth(bridge, tmp, tasks):
+    """T51 (P-C): turn_state query answers from bridge truth (_turn_active/chat_procs) —
+    running:true mid-turn, running:false after the done frame."""
+    os.environ.update(FAKE_HERMES_DELAY="0.2", FAKE_HERMES_SLOW="1", FAKE_HERMES_HOLD="4")
+    ext = await connect(bridge, "ext", tasks=tasks)
+    panel = await connect(bridge, "panel", name="side-panel", tasks=tasks)
+    await ext.inbox.put(json.dumps({"t": "chat", "session": "turn-state", "text": "state check"}))
+    await wait_for_frame(ext, lambda f: f.get("t") == "chat_state" and f.get("running") is True, what="turn start")
+    await panel.inbox.put(json.dumps({"t": "turn_state", "session": "turn-state"}))
+    mid = await wait_for_frame(panel, lambda f: f.get("t") == "turn_state_result"
+                               and f.get("session") == "turn-state", what="mid-turn turn_state_result")
+    assert mid.get("running") is True, f"mid-turn turn_state must be bridge truth true: {mid}"
+    await wait_for_frame(ext, lambda f: f.get("t") == "chat_reply" and f.get("done"), what="done frame")
+    await panel.inbox.put(json.dumps({"t": "turn_state", "session": "turn-state"}))
+    post = await wait_for_frame(panel, lambda f: f.get("t") == "turn_state_result"
+                                and f.get("session") == "turn-state" and f.get("running") is False,
+                                what="post-done turn_state_result running:false")
+    assert post.get("running") is False, post
+
+
+async def t52_dead_display_recovery_contract(bridge, tmp, tasks):
+    """T52 (RC1 contract): the dead-display wedge shape — the done frame WAS delivered to
+    the live ext socket (no pending_done stash: the send never failed, so replay is
+    correctly NOT claimed), while the panel's DISPLAY path (SW runtime messaging) is dead:
+    no chat frames ever arrive on the panel socket. The panel's ONLY recovery is asking
+    the bridge directly on its own control socket: turn_state answers false."""
+    ext = await connect(bridge, "ext", tasks=tasks)
+    panel = await connect(bridge, "panel", name="side-panel", tasks=tasks)
+    await ext.inbox.put(json.dumps({"t": "chat", "session": "dead-display", "text": "gone dark"}))
+    done = await wait_for_frame(ext, lambda f: f.get("t") == "chat_reply" and f.get("done"), what="done to live ext socket")
+    assert done.get("full") == "final answer for: gone dark", done
+    assert bridge.pending_done is None, "done was delivered — a replay claim would be false"
+    assert not frames_of(panel, "chat_reply"), "panel display path must be DEAD in this scenario"
+    await panel.inbox.put(json.dumps({"t": "turn_state", "session": "dead-display"}))
+    rec = await wait_for_frame(panel, lambda f: f.get("t") == "turn_state_result"
+                               and f.get("session") == "dead-display",
+                               what="turn_state poll on the panel's own control socket (the recovery)")
+    assert rec.get("running") is False, rec
+
+
+async def t53_chat_state_false_then_done_ordering(bridge, tmp, tasks):
+    """T53: every chat_state running:false for a session on the SAME socket must be
+    followed by that session's done frame — the panel settles on turn_state:false only
+    when the done frame is guaranteed to land (or history repaint covers it). Plus
+    bridge-truth turn_state both directions around the ordering boundary."""
+    os.environ.update(FAKE_HERMES_DELAY="0.3", FAKE_HERMES_SLOW="1", FAKE_HERMES_HOLD="4")
+    ext = await connect(bridge, "ext", tasks=tasks)
+    panel = await connect(bridge, "panel", name="side-panel", tasks=tasks)
+    await ext.inbox.put(json.dumps({"t": "chat", "session": "order-test", "text": "check ordering"}))
+    await wait_for_frame(ext, lambda f: f.get("t") == "chat_state" and f.get("running") is True, what="turn start")
+    await wait_for_partial(ext)
+    # mid-turn: bridge truth says running (poll on the ext socket too — same-socket path)
+    await ext.inbox.put(json.dumps({"t": "turn_state", "session": "order-test"}))
+    mid = await wait_for_frame(ext, lambda f: f.get("t") == "turn_state_result"
+                               and f.get("session") == "order-test", what="mid-turn turn_state_result")
+    assert mid.get("running") is True, mid
+    # let the turn finish naturally
+    await wait_for_frame(ext, lambda f: f.get("t") == "chat_reply" and f.get("done"),
+                         what="natural done frame", timeout=15)
+    # post-done: bridge truth says not-running
+    await panel.inbox.put(json.dumps({"t": "turn_state", "session": "order-test"}))
+    post = await wait_for_frame(panel, lambda f: f.get("t") == "turn_state_result"
+                                and f.get("session") == "order-test" and f.get("running") is False,
+                                what="post-done turn_state_result running:false")
+    assert post.get("running") is False, post
+    # ordering invariant on the ext socket
+    sent = ext.sent
+    offs = [i for i, f in enumerate(sent)
+            if f.get("t") == "chat_state" and f.get("running") is False and f.get("session") == "order-test"]
+    assert offs, f"expected a chat_state running:false for the session: {[f.get('t') for f in sent]}"
+    done_i = next((i for i, f in enumerate(sent)
+                   if f.get("t") == "chat_reply" and f.get("done") and f.get("session") == "order-test"), None)
+    assert done_i is not None, "done frame missing on the same socket"
+    for i in offs:
+        assert done_i > i, f"chat_state running:false at {i} was NOT followed by the session's done frame at {done_i}"
+
+
+# ---------------------------------------------------------------- fake gateway (v0.9.110 model-lock provability)
+# Incident 2026-12-27: the panel picker showed one model, chat_turn_start stamped it, but gateway
+# sessions kept answering on stale session-creation-time models. Two failure shapes:
+#   (a) resolve_sid trusted a .hapi_gateway_sids.json entry whose session was panel-DELETED
+#       (archive + title '<name> (deleted)' — the ROW stays in state.db), so every turn AND every
+#       /model lock went to the dead session. Live proof: every 'Hermes N' map entry pointed at an
+#       archived=1 row.
+#   (b) the POST /api/sessions/{sid}/model lock is best-effort: any failure printed to runner
+#       stderr (captured nowhere actionable) and the turn silently ran the session default.
+# The fake below records lock POSTs and completions POSTs so tests can PROVE the lock targeted
+# the SAME live sid the messages rode, and so lock failures/retries are observable end-to-end.
+class FakeGateway:
+    def __init__(self, prefix="/p/t"):
+        import http.server, threading
+        self.prefix = prefix
+        self.lock_calls: list[tuple[str, dict]] = []   # (sid, json body) per /model POST
+        self.chat_sids: list[str] = []                 # X-Hermes-Session-Id per completions POST
+        self.chat_bodies: list[dict] = []
+        self.lock_fail = None            # None | "always" | "no_provider" (500 only when provider present)
+        self.lock_model_override = ""    # lock response session.model (echoes the pick when empty)
+        gw = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+            def log_message(self, *a): pass
+            def _json(self, obj, code=200):
+                raw = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                try:
+                    body = json.loads(raw) if raw else {}
+                except Exception:
+                    body = {}
+                p = self.path
+                if p.endswith("/model") and "/api/sessions/" in p:
+                    sid = p.split("/api/sessions/", 1)[1][: -len("/model")]
+                    gw.lock_calls.append((sid, body))
+                    if gw.lock_fail == "always":
+                        return self._json({"error": "lock boom"}, 500)
+                    if gw.lock_fail == "no_provider" and "provider" in body:
+                        return self._json({"error": "provider boom"}, 500)
+                    applied = gw.lock_model_override or str(body.get("model") or "")
+                    return self._json({"session": {"id": sid, "model": applied}})
+                if p.endswith("/v1/chat/completions"):
+                    gw.chat_sids.append(self.headers.get("X-Hermes-Session-Id") or "")
+                    gw.chat_bodies.append(body)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    chunk = json.dumps({"id": "chatcmpl-fakegw",
+                                        "choices": [{"delta": {"content": "gw reply"}}]})
+                    self.wfile.write(f"data: {chunk}\n\ndata: [DONE]\n\n".encode())
+                    self.wfile.flush()
+                    return
+                self._json({"error": "no route"}, 404)
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def gw_runner_copy(tmp: Path) -> Path:
+    """Copy of the PRODUCTION runner into tmp — SIDMAP_PATH resolves relative to the script file,
+    so a copy isolates .hapi_gateway_sids.json under tmp (production map never touched)."""
+    import shutil
+    dst = tmp / "gwtest" / "gateway_turn_runner.py"
+    dst.parent.mkdir(exist_ok=True)
+    shutil.copyfile(HERE / "bridge" / "gateway_turn_runner.py", dst)
+    return dst
+
+
+def gw_keyfile(tmp: Path) -> Path:
+    # trailing-quote pitfall mirrored (load_key must strip it); value is a test fixture, never real
+    k = tmp / "gw.env"
+    k.write_text("API_SERVER_KEY=" + "TEST" + "-" + "0123456789ABCDEF" + chr(34) + chr(10))   # trailing-quote pitfall mirrored (load_key must strip it)
+    return k
+
+
+def seed_gw_state_db(tmp: Path, rows: list[tuple]) -> Path:
+    """state.db shaped like the real profile store (model/end_reason/last_activity_at present).
+    rows = (id, title, model, archived, end_reason)."""
+    dbp = tmp / "state.db"
+    db = sqlite3.connect(dbp)
+    db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, title TEXT, source TEXT,"
+               " model TEXT, archived INTEGER DEFAULT 0, auto_archived INTEGER DEFAULT 0,"
+               " hidden INTEGER DEFAULT 0, end_reason TEXT, last_activity_at REAL)")
+    now = time.time()
+    for sid, title, model, arch, endr in rows:
+        db.execute("INSERT INTO sessions (id,title,source,model,archived,auto_archived,hidden,end_reason,last_activity_at)"
+                   " VALUES (?,?,?,?,?,0,0,?,?)", (sid, title, "api_server", model, arch, endr, now))
+    db.commit(); db.close()
+    return dbp
+
+
+def gw_stream_lines(stdout: str) -> list[dict]:
+    out = []
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ev, dict):
+            out.append(ev)
+    return out
+
+
+async def t54_gateway_lock_targets_live_session(bridge, tmp, tasks):
+    # RED pin (a): sidmap entry + archived "(deleted)" row must NOT hijack the turn.
+    # 'Mlock-task' (deleted) = api_oldlock (archived=1, stale creation-time model); the panel
+    # re-created the task as api_newlock. Lock POST AND completions POST must BOTH hit api_newlock.
+    gw = FakeGateway()
+    try:
+        dbp = seed_gw_state_db(tmp, [("api_oldlock", "Mlock-task (deleted)", "stale/oldmodel", 1, "user_delete"),
+                                      ("api_newlock", "Mlock-task", "stale/createdmodel", 0, None)])
+        rp = gw_runner_copy(tmp)
+        (rp.parent / ".hapi_gateway_sids.json").write_text(
+            json.dumps({"Mlock-task": {"sid": "api_oldlock", "ts": 1.0}}))   # stale map entry, exactly the incident shape
+        import subprocess
+        r = subprocess.run(
+            [sys.executable, str(rp), "--session", "Mlock-task", "--prompt", "hi",
+             "--base", gw.base, "--prefix", gw.prefix, "--keyfile", str(gw_keyfile(tmp)),
+             "--statedb", str(dbp), "--model", "prov/m-x", "--provider", "prov"],
+            capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, (r.returncode, r.stderr[:300])
+        assert gw.lock_calls and gw.lock_calls[0][0] == "api_newlock", \
+            f"model lock hit the WRONG session: {[s for s, _ in gw.lock_calls]} (want api_newlock — the live row)"
+        assert gw.chat_sids == ["api_newlock"], f"messages POST sid mismatch: {gw.chat_sids}"
+        healed = json.loads((rp.parent / ".hapi_gateway_sids.json").read_text())
+        assert healed["Mlock-task"]["sid"] == "api_newlock", f"sidmap must heal to the live sid: {healed}"
+    finally:
+        gw.stop()
+
+
+async def t55_gateway_lock_retry_without_provider(bridge, tmp, tasks):
+    # Provider strings drift; a provider-ful lock 500s → the runner must RETRY bare-model and
+    # succeed silently (no failure frame once the retry lands).
+    gw = FakeGateway()
+    gw.lock_fail = "no_provider"
+    try:
+        dbp = seed_gw_state_db(tmp, [("api_retry", "Mretry-task", "m", 0, None)])
+        rp = gw_runner_copy(tmp)
+        import subprocess
+        r = subprocess.run(
+            [sys.executable, str(rp), "--session", "Mretry-task", "--prompt", "hi",
+             "--base", gw.base, "--prefix", gw.prefix, "--keyfile", str(gw_keyfile(tmp)),
+             "--statedb", str(dbp), "--model", "prov/m-x", "--provider", "prov"],
+            capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, (r.returncode, r.stderr[:300])
+        assert len(gw.lock_calls) == 2, f"expected lock + providerless retry, got {gw.lock_calls}"
+        assert "provider" in gw.lock_calls[0][1], gw.lock_calls[0]
+        assert "provider" not in gw.lock_calls[1][1], f"retry must drop provider: {gw.lock_calls[1]}"
+        assert not [e for e in gw_stream_lines(r.stdout) if e.get("type") == "model_lock_failed"], \
+            "a successful retry must NOT paint a failure frame"
+        assert gw.chat_sids == ["api_retry"], gw.chat_sids
+    finally:
+        gw.stop()
+
+
+async def t56_gateway_lock_failure_emits_machine_line(bridge, tmp, tasks):
+    # RED pin (c) runner half: a dead lock endpoint must produce a machine-readable
+    # model_lock_failed line on the STREAM (bridge converts it to a panel frame in T57),
+    # while the turn still runs (never blocks a reply on the lock).
+    gw = FakeGateway()
+    gw.lock_fail = "always"
+    try:
+        dbp = seed_gw_state_db(tmp, [("api_fail", "Mfail-task", "m", 0, None)])
+        rp = gw_runner_copy(tmp)
+        import subprocess
+        r = subprocess.run(
+            [sys.executable, str(rp), "--session", "Mfail-task", "--prompt", "hi",
+             "--base", gw.base, "--prefix", gw.prefix, "--keyfile", str(gw_keyfile(tmp)),
+             "--statedb", str(dbp), "--model", "prov/m-x", "--provider", "prov"],
+            capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, (r.returncode, r.stderr[:300])
+        assert len(gw.lock_calls) >= 2, "provider-ful attempt + providerless retry must both hit the endpoint"
+        assert gw.chat_sids == ["api_fail"], "turn must still run on the resolved session"
+        fails = [e for e in gw_stream_lines(r.stdout) if e.get("type") == "model_lock_failed"]
+        assert fails, f"no model_lock_failed line on stdout: {r.stdout[:300]}"
+        assert fails[0].get("model") == "prov/m-x" and fails[0].get("detail"), fails[0]
+        assert any(e.get("type") == "result" for e in gw_stream_lines(r.stdout)), "terminal result line required"
+    finally:
+        gw.stop()
+
+
+def gw_bridge_yaml(tmp: Path, rp: Path, gw: FakeGateway, dbp: Path, tag: str) -> Path:
+    """Production hermes.yaml rewired to the fake gateway + tmp store/runner — command template
+    otherwise byte-identical, so the pin proves the REAL argv path (bridge -> runner --model)."""
+    import yaml as _yaml
+    cfg = _yaml.safe_load((HERE / "bridge" / "backends" / "hermes.yaml").read_text())
+    cfg["binary"] = sys.executable
+    cfg["binary_fallback"] = sys.executable
+    cmd = cfg["command"]
+    cmd[0] = str(rp)
+    for flag, val in (("--base", gw.base), ("--prefix", gw.prefix),
+                      ("--keyfile", str(gw_keyfile(tmp))), ("--statedb", str(dbp))):
+        i = cmd.index(flag)
+        cmd[i + 1] = val
+    cf = tmp / f"gwcat-{tag}.json"
+    cf.write_text(json.dumps({"lmstudio": {"models": ["m-a", "m-b"]}}))
+    cfg["models"]["cache_file"] = str(cf)
+    cfg["models"].pop("config_file", None)
+    cfg["models"]["sources"] = [{"provider": "auto", "from_cache": True}]
+    cfg["sessions"]["path"] = str(dbp)
+    p = tmp / f"gwbackend-{tag}.yaml"
+    p.write_text(_yaml.safe_dump(cfg))
+    return p
+
+
+async def t57_lock_frames_reach_panel_e2e(bridge, tmp, tasks):
+    # RED pin (c) bridge half + applied_model pin: drive REAL bridge chat turns through the REAL
+    # runner (tmp copy) against the fake gateway. A failed lock must surface as a panel frame +
+    # bridge event; a lock whose SESSION MODEL differs from the stamped pick must surface too
+    # (applied_model, additive); an equal applied model stays quiet at panel level.
+    rp = gw_runner_copy(tmp)
+    pick = {"provider": "lmstudio", "id": "m-a"}
+
+    async def one_turn(tag: str, gw: FakeGateway, session: str):
+        sub = tmp / f"gw{tag}"
+        sub.mkdir(exist_ok=True)
+        dbp = seed_gw_state_db(sub, [(f"api_{tag}", session, "stale/creation-model", 0, None)])
+        gw_bridge = S.Bridge(token=TOKEN, log_path=sub / "events.log",
+                             backend=T.ConfigTurnBackend(gw_bridge_yaml(sub, rp, gw, dbp, tag)))
+        ext = await connect(gw_bridge, "ext", name=f"ext-{tag}", tasks=tasks)
+        await ext.inbox.put(json.dumps({"t": "chat", "session": session, "text": f"ping {tag}",
+                                        "model": dict(pick)}))
+        done = await wait_for_frame(ext, lambda f: f.get("t") == "chat_reply" and f.get("done"),
+                                    what=f"{tag} done frame", timeout=30)
+        return gw_bridge, ext, done
+
+    # -- A: lock always fails -> chat_model_lock_failed panel frame + bridge event; turn still runs
+    gwA = FakeGateway(); gwA.lock_fail = "always"
+    try:
+        bA, extA, doneA = await one_turn("A", gwA, "MlockA-task")
+        assert "gw reply" in (doneA.get("full") or ""), f"turn must still complete on session default: {doneA}"
+        assert gwA.chat_sids == ["api_A"], gwA.chat_sids   # pin (b) e2e: real argv -> resolved live sid
+        fails = [f for f in frames_of(extA, "chat_model_lock_failed") if f.get("session") == "MlockA-task"]
+        assert fails, f"no chat_model_lock_failed panel frame; got {[f.get('t') for f in extA.sent]}"
+        assert "m-a" in str(fails[0].get("model") or ""), fails[0]   # the un-applied pick is named
+        assert events_named(bA, "chat_model_lock_failed"), "failure must be provable in bridge-events.log"
+        assert not frames_of(extA, "chat_model_applied"), "failed lock must not also claim an applied model"
+
+        # -- B: lock lands a DIFFERENT session model than the pick -> chat_model_applied frame (additive)
+        gwB = FakeGateway(); gwB.lock_model_override = "lmstudio/stale-old"
+        try:
+            bB, extB, doneB = await one_turn("B", gwB, "MlockB-task")
+            assert "gw reply" in (doneB.get("full") or ""), doneB
+            applied = [f for f in frames_of(extB, "chat_model_applied") if f.get("session") == "MlockB-task"]
+            assert applied, f"no chat_model_applied panel frame; got {[f.get('t') for f in extB.sent]}"
+            assert applied[0].get("model") == "lmstudio/stale-old", applied[0]
+            assert "m-a" in str(applied[0].get("picked") or ""), applied[0]
+        finally:
+            gwB.stop()
+
+        # -- C: lock echoes the pick -> event logged, NO panel frame (differ-only contract)
+        gwC = FakeGateway()
+        try:
+            bC, extC, doneC = await one_turn("C", gwC, "MlockC-task")
+            assert "gw reply" in (doneC.get("full") or ""), doneC
+            assert events_named(bC, "chat_model_applied"), "applied model must be provable in bridge-events.log"
+            assert not frames_of(extC, "chat_model_applied"), "equal applied model must stay quiet at panel level"
+            assert not frames_of(extC, "chat_model_lock_failed"), "successful lock must not paint failure"
+        finally:
+            gwC.stop()
+    finally:
+        gwA.stop()
+
+
 TESTS = [
     (1, "basic turn lifecycle + chat_state", t1_basic_turn),
     (2, "empty message rejected inline", t2_empty_message),
+    (54, "v0.9.110: stale sidmap '(deleted)' entry hijacks model lock + turn (incident red pin)", t54_gateway_lock_targets_live_session),
+    (55, "v0.9.110: provider-ful lock 500 -> providerless retry lands, no failure frame", t55_gateway_lock_retry_without_provider),
+    (56, "v0.9.110: dead lock endpoint -> machine-readable model_lock_failed line, turn still runs", t56_gateway_lock_failure_emits_machine_line),
+    (57, "v0.9.110: lock failure + applied-model frames reach the panel e2e", t57_lock_frames_reach_panel_e2e),
     (3, "busy draft steer (lock-key remap)", t3_busy_draft_steer),
     (4, "stop on SAME socket mid-turn (v0.9.12 fix)", t4_stop_same_socket),
     (5, "stop via panel direct channel", t5_stop_panel_channel),
@@ -2135,6 +2513,10 @@ TESTS = [
     (47, "v0.9.77: effort-only pick (agent default model + thinking level) runs; turn_start carries effort", t47_effort_only_pick_runs),
     (48, "v0.9.77-review FX1: stale model pick falls back to agent default but KEEPS the effort level", t48_stale_model_preserves_effort),
     (49, "v0.9.77-review FX2: a no-model steer CLEARS the stored steer model (was set-only, never popped)", t49_steer_no_model_clears_stale),
+    (50, "v0.9.109 P-A/P-B: stop-no-turn ack + no chat_stopped poison", t50_stop_no_turn_ack_no_poison),
+    (51, "v0.9.109 P-C: turn_state bridge truth mid/post turn", t51_turn_state_bridge_truth),
+    (52, "v0.9.109 RC1: dead-display recovery contract (turn_state poll, no false replay)", t52_dead_display_recovery_contract),
+    (53, "v0.9.109: chat_state running:false then done ordering on same socket", t53_chat_state_false_then_done_ordering),
 ]
 
 

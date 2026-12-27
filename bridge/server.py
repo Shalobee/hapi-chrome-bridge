@@ -535,6 +535,13 @@ class Bridge:
         # v0.9.7: a done frame lost to a socket death at turn-end is stashed (per record) and
         # replayed on the next ext reconnect — the panel must never hang waiting for its marker.
         self.panel_last_seen: float | None = None  # v0.9.10: pong liveness for the panel socket
+        # v0.9.109 P-E (skew honesty): frame_lag compares a CLIENT-stamped sent_at against THIS
+        # clock, so a constant Windows↔Pi clock offset shows up as a fake ~700ms "loop stall" on
+        # every frame — including pongs, which is the tell that it was never a stall. Record when
+        # each keepalive ping went out so the pong gives (a) a bridge-clock round-trip and (b) a
+        # per-connection skew estimate; frame_lag then logs BOTH plus the corrected lag.
+        self._ping_sent_at: dict = {}     # socket -> bridge time the last keepalive ping was sent
+        self._skew_by_ws: dict = {}       # socket -> last pong-derived clock-skew estimate (ms)
         self.cli_ws = None   # v0.9.68 B: MOST RECENTLY registered CLI socket (orphaned-frame fallback + log identity only)
         # v0.9.68 B: concurrent one-shot CLIs are legal — every open CLI-role socket is tracked, and each
         # in-flight request remembers the socket that sent it so result/pending frames route back to IT
@@ -1299,6 +1306,10 @@ class Bridge:
                 self.panel_by_ws.pop(ws, None)   # v0.9.103: ownership bookkeeping
                 log.info("panel direct channel disconnected")
                 self._ev("panel_disconnected")
+            # v0.9.109 P-E: per-socket telemetry dies with the socket (a reconnect is a NEW
+            # connection with a new baseline — a stale skew estimate must not follow it).
+            self._ping_sent_at.pop(ws, None)
+            self._skew_by_ws.pop(ws, None)
 
     # ---------------- routing ----------------
     # ---------------- v0.9.2: per-tab checkout (leases) ----------------
@@ -1513,7 +1524,26 @@ class Bridge:
             if "sent_at" in msg:
                 try:
                     # NOTE: kwarg must NOT be named `t` — _ev uses t for its own timestamp.
-                    self._ev("frame_lag", ft=t, lag_ms=int((time.time() - float(msg["sent_at"]) / 1000.0) * 1000))
+                    _lag_ms = int((time.time() - float(msg["sent_at"]) / 1000.0) * 1000)
+                    _ev_extra = {}
+                    if t == "pong":
+                        # v0.9.109 P-E: the pong is the ONLY frame whose round-trip we can
+                        # measure on the BRIDGE clock alone (we sent the ping). rtt/2 is the
+                        # network one-way; the rest of the apparent lag is CLOCK SKEW, not
+                        # a stall — and it is stored per connection so the frames that
+                        # follow carry a corrected number instead of a scary constant.
+                        _p = self._ping_sent_at.pop(ws, None)
+                        if _p is not None:
+                            _rtt_ms = int((time.time() - _p) * 1000)
+                            _skew_ms = _lag_ms - _rtt_ms // 2
+                            self._skew_by_ws[ws] = _skew_ms
+                            _ev_extra["pong_rtt_ms"] = _rtt_ms
+                            _ev_extra["skew_ms"] = _skew_ms
+                    _sk = self._skew_by_ws.get(ws)
+                    if _sk is not None:
+                        _ev_extra["skew_ms"] = _sk
+                        _ev_extra["lag_true_ms"] = _lag_ms - _sk   # skew-corrected path time
+                    self._ev("frame_lag", ft=t, lag_ms=_lag_ms, **_ev_extra)
                 except (TypeError, ValueError):
                     pass
             # v0.9.10: pong from the panel's direct socket — liveness only; must NOT refresh ext liveness.
@@ -1862,10 +1892,27 @@ class Bridge:
                         name = next(iter(self.chat_procs))
                     else:
                         self._ev("chat_stop_ignored", detail="no session, no single running turn")
+                        # v0.9.109 W7: even an unresolvable stop must ANSWER — a silent drop
+                        # leaves the panel spinning on a turn that was never running.
+                        await self._stop_ack(ws, "", killed=False)
                         return
-                self.chat_stopped.add(name)
+                # v0.9.109 P-A (RC3): the ⏹ mark must be CONDITIONAL on a live proc actually
+                # being killed, but must still land BEFORE the first await. Ordering matters:
+                # `_kill_turn` SIGTERMs the process group, so the turn task's own proc.wait()
+                # resumes during that await — if we added only after it returned, the turn's
+                # done path (stopped = name in chat_stopped at 2744) had already read an empty
+                # set, the done frame lost its ⏹ label AND the late add leaked into the NEXT
+                # turn (the real shape of the RC3 poison). So: resolve liveness synchronously,
+                # mark, then kill. A no-op ⏹ (nothing running, or a stop landing in the
+                # chat_procs.pop-before-done window at 2737/2755) marks nothing at all.
+                _proc = self.chat_procs.get(name)
+                if _proc is not None and _proc.returncode is None:
+                    self.chat_stopped.add(name)   # label the dying turn's done frame ⏹
                 killed = await self._kill_turn(name)
                 self._ev("chat_stop", session=name, killed=killed)
+                # v0.9.109 P-B: chat_stop_ack — every stop gets answered (additive frame;
+                # an old panel ignores it, an old bridge simply never sends it).
+                await self._stop_ack(ws, name, killed=killed)
             elif t == "chat_list":
                 # Panel task dropdown: list this profile's panel-chat sessions.
                 await ws.send(json.dumps({"t": "chat_tasks", "tasks": self.list_chat_tasks()}))
@@ -1874,6 +1921,24 @@ class Bridge:
                 name = str(msg.get("session") or "").strip()
                 await ws.send(json.dumps({"t": "chat_history_result", "session": name,
                                           "msgs": self.chat_history(name)}))
+            elif t == "turn_state":
+                # v0.9.109 P-C (RC4): bridge-truth turn state for the panel. The panel's own
+                # ctl WS gets the answer directly — the SW's chat_state mirror is in-memory and
+                # lies in BOTH directions after an SW restart, and its chat_state frames are not
+                # even in the SW→panel forward whitelist. Answer comes from chat_procs, the same
+                # dict stop/steer target, so it can never disagree with what a ⏹ would kill.
+                name = str(msg.get("session") or "").strip()
+                if name:
+                    p = self.chat_procs.get(name)
+                    running = p is not None and p.returncode is None
+                else:
+                    running = self._turn_active()
+                # Observability: every reconcile poll is provable in bridge-events.log, so a
+                # future "stuck on processing" trace can show WHEN the panel asked and what the
+                # bridge truth was at that instant.
+                self._ev("turn_state", session=name, running=running)
+                await ws.send(json.dumps({"t": "turn_state_result", "session": name,
+                                          "running": running}))
             elif t == "chat_models":
                 # v0.9.32: panel's model picker asks for the catalog (backend capability).
                 # None = backend has no model selection — the panel hides the picker.
@@ -2119,7 +2184,11 @@ class Bridge:
                     await ws.send(json.dumps({"t": "result", "id": msg.get("id"), "ok": False,
                                               "error": "no running chat turn to stop"}))
                     return
-                self.chat_stopped.add(name)
+                # v0.9.109 P-A (RC3): same conditional-before-await rule as the panel ⏹ path —
+                # a CLI stop against an already-dead turn must not stamp the next turn ⏹.
+                _proc = self.chat_procs.get(name)
+                if _proc is not None and _proc.returncode is None:
+                    self.chat_stopped.add(name)
                 killed = await self._kill_turn(name)
                 self._ev("chat_stop_cli", session=name, killed=killed)
                 # hapi_cli prints result.data — carry the outcome there or it shows "null".
@@ -2509,6 +2578,21 @@ class Bridge:
             self._ev("ext_send_error", error=str(e)[:200])
             return False
 
+    async def _stop_ack(self, ws, session: str, killed: bool) -> None:
+        """v0.9.109 P-B: every chat_stop gets an answer. The ack rides BOTH the requesting
+        socket (the panel's own control WS — chat_stop_ack is answered STRAIGHT to the panel,
+        no SW/whitelist hop) and the ext socket (SW path; old SWs ignore unknown frames).
+        killed:false + a live turn bubble on the panel = the wedge case: nothing was actually
+        running (or its display path died) → the panel settles and pulls history instead of
+        spinning. Additive frame: an old bridge simply never sends it (panel rule = no-op)."""
+        frame = json.dumps({"t": "chat_stop_ack", "session": session, "killed": killed})
+        if ws is not self.ext_ws:
+            try:
+                await ws.send(frame)
+            except Exception:
+                pass   # requesting socket died mid-frame — the ext copy below still rides
+        await self._ext_send({"t": "chat_stop_ack", "session": session, "killed": killed})
+
     async def _send_reply(self, ws, session: str, delta: str, done: bool = False,
                           full: str | None = None, error: str | None = None,
                           stopped: bool = False) -> None:
@@ -2715,6 +2799,25 @@ class Bridge:
             elif kind == "text":
                 deltas.append(kw["delta"])
                 await self._send_reply(ws, name, kw["delta"])
+            elif kind == "model_lock_failed":
+                # v0.9.110: the runner's /model lock failed — the panel pick was NOT applied and
+                # the turn runs the gateway session's own model. Silent default-on-failure was the
+                # 2026-12-27 incident; the panel must SAY so.
+                self._ev("chat_model_lock_failed", session=name,
+                         model=str(kw.get("model") or "")[:200], detail=str(kw.get("detail") or "")[:200])
+                await self._ext_send({"t": "chat_model_lock_failed", "session": name,
+                                      "model": str(kw.get("model") or ""), "detail": str(kw.get("detail") or "")})
+            elif kind == "model_applied":
+                # v0.9.110: model the gateway session actually holds after the lock. Additive:
+                # the panel only hears about it when it DIFFERS from the stamped pick.
+                applied = str(kw.get("model") or "")
+                self._ev("chat_model_applied", session=name, model=applied[:200])
+                picked_id = str((model or {}).get("id") or "").strip()
+                prov = str((model or {}).get("provider") or "").strip()
+                bare = applied[len(prov) + 1:] if prov and applied.startswith(prov + "/") else applied
+                if applied and picked_id and bare != picked_id and applied != picked_id:
+                    await self._ext_send({"t": "chat_model_applied", "session": name, "model": applied,
+                                          "picked": (prov + "/" + picked_id) if prov else picked_id})
 
         try:
             result_text, sid = await asyncio.wait_for(
@@ -2894,6 +2997,7 @@ class Bridge:
         pws = self.panel_ws
         if pws is not None:
             try:
+                self._ping_sent_at[pws] = time.time()   # v0.9.109 P-E: pong round-trip baseline
                 await pws.send(json.dumps({"t": "ping"}))
             except Exception:
                 pass
@@ -2924,6 +3028,7 @@ class Bridge:
                     pass   # handler loop's finally clears the record's ws either way
                 continue
             try:
+                self._ping_sent_at[ws] = time.time()   # v0.9.109 P-E: pong round-trip baseline
                 await ws.send(json.dumps({"t": "ping"}))
             except Exception:
                 pass   # dead socket — the handler loop notices on its next read

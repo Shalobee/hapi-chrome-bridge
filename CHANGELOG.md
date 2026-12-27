@@ -6,6 +6,22 @@ highest version you see (see `INSTALL.md` inside).
 
 Versions marked with 📦 have a tarball in the releases folder.
 
+## v0.9.110 — your model pick is now provably applied (or the panel says so)
+The panel picker showed one model, the turn header stamped it — but the gateway session kept answering on whatever model it was CREATED with (in one case a model no longer loaded on the box). Two silent causes, both proven with red-at-base tests:
+- **Dead-session hijack:** deleting a task renames its row to "<name> (deleted)" but the row stays in the store — the bridge's task→session map kept steering EVERY turn (and every model lock) to that dead session while the panel showed a fresh same-name one. Now an archived session can never keep a task: the map self-heals to the live session. Title collisions prefer the live row (non-ended first, then most recently active).
+- **Invisible lock failures:** the model lock is still best-effort (a reply must never be blocked by it), but a failure now retries once without the provider hint, and if it still fails the worklog paints **"⚠ model pick NOT applied — running the session's default model"**. And when the lock lands but the session reports a DIFFERENT model than you picked, you see "→ session model: …". Both outcomes are logged (`chat_model_lock_failed` / `chat_model_applied`) so the model a turn ran on is provable in bridge-events.log, not vibes.
+- Tests: T54–T57 in `tests_chat_relay.py` (fake hermes-gateway records the lock POST and the messages POST so sid agreement is provable end-to-end); relay 57/57, m0 14/14, m1 28/28, full e2e green.
+- **Deploy: bridge service restart + ONE ↻** (panel.js/background.js changed).
+
+## v0.9.109 📦 — the panel can never lie about "processing" again
+If you reloaded the extension while the side panel was open, the panel could spin "processing" forever: your message ran, the reply landed in history, but the display path (bridge→service worker→panel) had been silently severed by the reload while the panel's control socket kept working — the bridge believed it delivered, so no replay ever fired, and the 120s watchdog (freezeable by Chrome, and suppressed by approval cards) was the only fallback — and it showed an error, never your reply. Now:
+- **Bridge-truth `turn_state`:** the panel asks the BRIDGE directly (its own control socket) "is this turn actually running?" — on reconnect, whenever the display goes silent mid-turn, and on watchdog fire. Dead display → the panel settles itself and paints the real reply from history.
+- **Stop semantics:** stop-clicks while nothing is running no longer mark the session "stopped" (they used to poison your NEXT reply with "⏹ stopped by user" and swallow queued messages), and every stop now gets a `chat_stop_ack` the panel acts on.
+- **Watchdog honesty:** when the watchdog finally fires, it pulls history too — you get the actual reply, not just an error line.
+- **Log honesty:** `frame_lag` now separates network/path lag from constant host clock skew (that ~700ms figure that looked like a stall is just your Windows box and the Pi disagreeing about time).
+- Tests: T50–T53 red-at-base pins in `tests_chat_relay.py` (53 checks); siblings green; full e2e green.
+- **Deploy: bridge service restart + ONE ↻** (panel.js changed).
+
 ## v0.9.108 📦 — the 'Detached' pill is gone
 Three versions of group folklore were built on a phantom: the code called `chrome.tabs.ungroupTab()` — an API that has **never existed in any Chrome** — and when it failed (always), fell back to parking detached tabs in a 'Detached' group pill. The real API, `chrome.tabs.ungroup(tabIds)`, has existed since Chrome 88 (this manifest already requires 110). Now:
 - **Detach properly ungroups**: the tab leaves the Hermes group cleanly and ends group-less (gid −1). No 'Detached' pill is ever created on supported Chrome builds. Old/stripped builds still take the untouched fallback chain.

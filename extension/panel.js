@@ -99,12 +99,20 @@ async function ctlConnect() {
     ws.onopen = () => {
       ctlWs = ws; ctlReady = true; ctlRetryMs = 1000;
       try { ws.send(JSON.stringify({ t: "hello", role: "panel", token: cfg.token, name: "hapi-panel-direct" })); } catch (_) {}
+      // v0.9.109 P-C reconcile (a): a control-socket (re)open while a turn bubble is live is
+      // the moment to ask the bridge the truth — the display path that would tell us is the
+      // suspect one (dead-display wedge: page alive, WS alive, SW forwarding dead).
+      if (turnMsg) ctlSend({ t: "turn_state", session: currentTask, sent_at: Date.now() });
     };
     ws.onmessage = (ev) => {
       // v0.9.10: answer the bridge's liveness pings so it can detect a stalled socket and force-close it.
       try {
         const m = JSON.parse(ev.data);
         if (m.t === "ping") { ctlSend({ t: "pong", sent_at: Date.now() }); return; }
+        // v0.9.109 P-B/P-C: frames the bridge answers DIRECTLY on this control socket — the
+        // display path (SW → runtime.sendMessage → panel) is exactly what dies in the
+        // dead-display wedge, so the reconcile answers must not depend on it.
+        if (m.t === "chat_stop_ack" || m.t === "turn_state_result") { onBridgeFrame(m); return; }
         // v0.9.45 multi-agent: welcome carries the loaded backends + default agent → dynamic picker options.
         if (m.t === "welcome" && Array.isArray(m.agents)) {
           agentsAvail = m.agents.filter((a) => typeof a === "string");
@@ -178,6 +186,7 @@ let queued = "";   // message waiting for natural turn completion; "" = none
 // that superseded the turn is not "stopped by user".
 let lastSteerAt = 0;   // Date.now() when this panel sent a mid-turn chat frame
 let lastStopAt = 0;    // Date.now() when this panel sent chat_stop (⏹ face / popup stop)
+let lastTurnStateAt = 0;   // v0.9.109 P-C: last bridge-truth turn_state poll (rate limit)
 
 // ---- v0.9.32 model picker (Hermes Desktop pattern) ----
 // Selection is GLOBAL (applies to every task until changed): {provider, id} or null =
@@ -738,12 +747,29 @@ function fmtDur(ms) {
 function tickClock() {
   if (!durEl || !turnStartedAt) return;
   durEl.textContent = " · " + fmtDur(Date.now() - turnStartedAt);
+  // v0.9.109 P-C reconcile (b): a live turn emits frames every few seconds, so >10s of
+  // DISPLAY silence with the bubble still spinning is suspect — ask the bridge the truth on
+  // our own control socket (rate-limited; the answer settles us in onBridgeFrame).
+  if (turnMsg && !pendingCards.length && Date.now() - lastFrameAt > 10000 &&
+      ctlReady && Date.now() - lastTurnStateAt > 4000) {
+    lastTurnStateAt = Date.now();
+    ctlSend({ t: "turn_state", session: currentTask, sent_at: Date.now() });
+  }
   // Watchdog: no frames for 2 min → the turn died on the bridge side (reload,
   // SW death, crash). Settle the bubble so it stops spinning and unblocks sending.
   // Phase 3 slice B: suppressed while approval cards are visible — a gated op is a
   // LEGITIMATE silence (the CLI waits for a human decision; no stream frames flow).
   if (turnMsg && !pendingCards.length && Date.now() - lastFrameAt > 120000) {
+    // v0.9.109 P-C reconcile (c): last-ditch bridge-truth query — the answer is what proves
+    // in the bridge log whether the turn was over (display dead) or actually still running.
+    lastTurnStateAt = Date.now();
+    ctlSend({ t: "turn_state", session: currentTask, sent_at: Date.now() });
     finishTurn(null, "agent went quiet — connection lost? send again to retry", "");
+    // v0.9.109 P-D: an honest watchdog also PAINTS the truth. The common wedge is not a dead
+    // turn — it is a turn the bridge finished while our display path was dead, so the reply
+    // already exists in the session store. Pull it: the user gets the real answer instead of
+    // an error line they have to re-ask for. (renderHistory rebuilds the box from history.)
+    requestHistory(currentTask);
   }
 }
 
@@ -1676,9 +1702,45 @@ function onBridgeFrame(m) {
   if (!currentTask && m.session) { currentTask = m.session; updateTaskLabel(); saveLastTask(currentTask); }
 
   // Watchdog feed: any live frame proves the bridge is still talking.
-  if (m.t === "chat_status" || m.t === "chat_reply" || m.t === "chat_tool" || m.t === "chat_model_loading") { lastFrameAt = Date.now();   // v0.9.34 M3: a long auto-load must not trip the dead-turn watchdog
+  if (m.t === "chat_status" || m.t === "chat_reply" || m.t === "chat_tool" || m.t === "chat_model_loading"
+      || m.t === "chat_model_lock_failed" || m.t === "chat_model_applied") { lastFrameAt = Date.now();   // v0.9.34 M3: a long auto-load must not trip the dead-turn watchdog
     // v0.9.40: first agent-originated frame ends the warmup label — chat_tool and text deltas only come from the agent (the bridge's own t=0 "thinking" status must NOT clear it)
     if (m.t === "chat_tool" || (m.t === "chat_reply" && m.delta)) gotAgentEvent = true; }
+
+  if (m.t === "chat_stop_ack") {
+    // v0.9.109 P-B: the bridge answers EVERY ⏹ now. killed:true → the dying turn's done
+    // frame does the normal stopped settle. killed:false while a turn bubble is still live
+    // means nothing was actually running (or our DISPLAY path died mid-turn while the
+    // bridge finished the turn) — the wedge. Settle the bubble and repaint from history so
+    // the user sees the real reply instead of a spinner that never ends. Additive: an old
+    // bridge never sends this frame, so the rule is a no-op there.
+    if (turnMsg && m.killed === false) {
+      finishTurn(null, null, "", false);
+      requestHistory(currentTask);
+    }
+    return;
+  }
+
+  if (m.t === "turn_state_result") {
+    // v0.9.109 P-C (RC1 killer): the panel's own bridge-truth answer. running:true keeps the
+    // bubble exactly as-is. running:false while our bubble is still live = the done frame
+    // never reached us (extension reload kills the SW→runtime.sendMessage display hop while
+    // this WS keeps working — the bridge thinks it delivered it, so NO pending_done replay
+    // ever fires). Settle and repaint the real reply from history.
+    if (m.session && m.session !== currentTask) return;   // stale answer about another task
+    if (turnMsg && m.running === false) {
+      // The bridge pops chat_procs BEFORE it emits the done frame (server.py 2737 vs 2755), so
+      // a false answer can race a done frame already in flight. Give that frame a beat to
+      // settle normally (with its authoritative `full` text) before recovering via history.
+      const bubble = turnMsg;
+      setTimeout(() => {
+        if (turnMsg !== bubble) return;   // done frame (or a new turn) took it
+        finishTurn(null, null, "", false);
+        requestHistory(currentTask);
+      }, 800);
+    }
+    return;
+  }
 
   if (m.t === "chat_default_set") {   // v0.9.57: ⚑ result — re-render the default tag/flags from bridge truth
     if (!m.ok) { console.warn("set default failed:", m.error || ""); return; }
@@ -1718,6 +1780,29 @@ function onBridgeFrame(m) {
     ensureTurn();
     verbOverride = "loading " + friendlyModel(m.model || "");   // renders in the verb slot, same place tool verbs live
     tickVerb();
+    return;
+  }
+
+  if (m.t === "chat_model_lock_failed" || m.t === "chat_model_applied") {
+    // v0.9.110: the gateway session's model truth, painted. A failed /model lock means the pick
+    // is NOT applied (turn runs the session's own model) — the 2026-12-27 incident was silent
+    // staleness, so this line is never optional. An applied-model line only arrives when the
+    // session's model differs from the stamped pick.
+    ensureTurn();
+    const wl = worklogEl;
+    if (!wl) return;
+    const row = document.createElement("div"); row.className = "tline";
+    const tag = document.createElement("span");
+    if (m.t === "chat_model_lock_failed") {
+      tag.className = "err";
+      tag.textContent = "\u26a0 model pick NOT applied (" + friendlyModel(m.model || "") + ") — running the session\u2019s default model";
+    } else {
+      tag.className = "tool";
+      tag.textContent = "\u2192 session model: " + friendlyModel(m.model || "") + " (not the picked " + friendlyModel(m.picked || "") + ")";
+    }
+    row.appendChild(tag);
+    wl.appendChild(row);
+    scrollWorklog();
     return;
   }
 
