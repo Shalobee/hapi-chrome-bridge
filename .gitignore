@@ -20,3 +20,10 @@ UNGROUP_PLAN.md
 
 # runtime pairing records — never publish
 .hapi_clients.json
+
+# internal dev-process docs — never publish
+BRIEFING_*.md
+REVIEW_*.md
+ARCH_agy_v1.md
+ARCH_claude_v1.md
+.hermes/
