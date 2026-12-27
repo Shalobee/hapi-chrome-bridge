@@ -1594,7 +1594,7 @@ class Bridge:
                 # v0.9.47: one-shot capability report from the SW — offscreen API ground truth on
                 # this exact Chrome build (155 reportedly strips getDocuments; this settles it).
                 self._ev("ext_diag", offscreen=msg.get("offscreen"), getDocs=msg.get("getDocs"),
-                         ungroupTab=msg.get("ungroupTab"))
+                         ungroupTab=msg.get("ungroupTab"), ungroup=msg.get("ungroup"))
                 return
             elif t == "sw_event":
                 # v0.9.71 hotfix: SW-side audit event (task_notify_set receipt/outcome — bell

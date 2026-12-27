@@ -16,3 +16,4 @@ out/
 # harness-local MCP registration (machine-specific absolute paths — never ship in tarballs)
 .gemini/
 D3_PLAN.md
+UNGROUP_PLAN.md

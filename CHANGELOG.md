@@ -6,6 +6,15 @@ highest version you see (see `INSTALL.md` inside).
 
 Versions marked with 📦 have a tarball in the releases folder.
 
+## v0.9.108 📦 — the 'Detached' pill is gone
+Three versions of group folklore were built on a phantom: the code called `chrome.tabs.ungroupTab()` — an API that has **never existed in any Chrome** — and when it failed (always), fell back to parking detached tabs in a 'Detached' group pill. The real API, `chrome.tabs.ungroup(tabIds)`, has existed since Chrome 88 (this manifest already requires 110). Now:
+- **Detach properly ungroups**: the tab leaves the Hermes group cleanly and ends group-less (gid −1). No 'Detached' pill is ever created on supported Chrome builds. Old/stripped builds still take the untouched fallback chain.
+- Reconcile's stray-tab cleanup likewise ungroups instead of pill-shuffling.
+- New e2e pin S9.d: after detach the live group is −1, proven against real headless Chromium. `ext_diag` now logs the `ungroup` field — the bridge log line `ungroup=function` is the ship-proof.
+- Legacy leftovers: any old 'Detached' group is provably inert (all seven guards verified) — if you have tabs sitting in one from before, just close the pill once.
+- Stale comments corrected (the "update.tabIds works on standard Chrome" claim was false; Chrome correctly rejected a never-valid property). Tests: R13/R15 red-at-base both modes, R14 fallback pin, churn 42/42; full e2e green. Process note: plan + adversarial verifier caught 3 plan defects pre-build (S9.d mandatory, ext_diag whitelist scope fix, telemetry preservation).
+- **Deploy: ONE ↻** (extension) + bridge service restart (one logging line).
+
 ## v0.9.107 📦 — D3 closed: rapid detach→re-attach no longer un-attaches your tab
 
 The last documented open defect from the review rounds (D3, group-churn race) is fixed.

@@ -8,6 +8,9 @@
 //   * tabGroups.get THROWS on string gids (real Chrome).
 //   * NO tabs.ungroupTab (stripped build); tabGroups.update({tabIds}) throws the REAL
 //     Chrome 155/156 message -> every detach lands in the 'Detached' exit group.
+//     v0.9.108 (t_3417f79b): opts.ungroupApi adds the REAL tabs.ungroup(tabIds)
+//     (Chrome 88+; gid -1, empty-group auto-delete, echo BEFORE promise-resolve).
+//     The default fake stays ungroup-less — R14 pins the legacy 'Detached' fallback.
 //   * tabs.group emits tabs.onUpdated({groupId}) BEFORE its promise resolves (Path A:
 //     fresh-gid event beats recordOurGroup + title), gated moves model slow IPC hops.
 //   * hold()/release()/fireOne() defer event delivery; gate(api,'before'|'after') +
@@ -25,10 +28,13 @@
 //   T1 hung predecessor: queued op completes after the 5s txn cap
 //   R11 reconcile yanks a tab attached after its snapshot
 //   R12 un-awaited recordAgentGid write clobbers post-detach storage
+//   R13 ungroup-capable build: detach -> live gid -1, NO 'Detached' pill ever (v0.9.108)
+//   R15 reconcile ungroups a stray tab — no 'Detached' spawn on ungroup-capable builds
 // GREEN guards (consent invariants; MUST pass pre AND post fix — no time windows):
 //   K1 drag-out detaches  K2 drag-out 0ms after attach (no grace window allowed)
 //   K3 drag-in attaches   K4 immediate drag-back-out detaches 0ms
 //   K5 user groups never adopted (blue "Work", red "Hermes")
+//   R14 ungroup-LESS build still falls back to 'Detached' (green at base AND post fix)
 //
 // Run: node tests_group_churn.js
 // Pre-fix proof: GROUPCHURN_BG=/path/to/pre-fix/extension/background.js node tests_group_churn.js
@@ -137,6 +143,25 @@ function makeFakeChrome(sched, opts) {
       },
       // Stripped on this build (Chrome 155 — boot diag proves it): intentionally ABSENT.
       ungroupTab: undefined,
+      // v0.9.108 R13/R15: builds WITH the REAL chrome.tabs.ungroup(tabIds) (Chrome 88+).
+      // Opt-in only (opts.ungroupApi) — the default fake stays ungroup-less so every
+      // existing pin keeps exercising the legacy fallback chain (R14). Real semantics:
+      // gid -> -1, emptied source group auto-deletes (prune), resolves with the array of
+      // source gids, and the {groupId:-1} echo fires BEFORE the promise resolves
+      // (mirror the tabs.group pattern above — else R13 silently skips the echo window).
+      ungroup: opts.ungroupApi ? async (tabIds) => {
+        const g = consumeGate("tabs.ungroup", callMarker);
+        callMarker = null;
+        if (g && g.when === "before") await gateWait(g);
+        const out = [];
+        for (const id of [].concat(tabIds)) {
+          const t = tabs.get(Number(id));
+          if (!t) throw new Error("No tab with id: " + id);
+          if (t.groupId !== -1) { out.push(t.groupId); moveTab(t, -1); emitUpdated(t.id, { groupId: -1 }); }
+        }
+        if (g && g.when === "after") await gateWait(g);
+        return out;
+      } : undefined,
       onUpdated: { addListener: (fn) => updListeners.push(fn) },
       onRemoved: { addListener: (fn) => fake.tabs.onRemoved._ls.push(fn), _ls: [], _fire: (id) => { for (const fn of fake.tabs.onRemoved._ls) { try { fn(id); } catch (_) {} } } },
       onCreated: { addListener: () => {} },
@@ -698,6 +723,62 @@ async function t(name, expect, fn) {   // expect: "red" (must fail at HEAD) | "g
       const ag = (env.local.hapi.agentGids || {}).hermes;
       const deadPointer = ag !== undefined && ag !== -1 && env.groupTitle(ag) === null;
       assert.ok(!deadPointer, "agentGids.hermes points at DEAD gid " + ag + " (stale attach-era blob overwrote the detach commit); hapi=" + JSON.stringify(env.local.hapi).slice(0, 220));
+    });
+
+    // ---------------- RED: R13 ungroup-capable build detaches to gid -1 (v0.9.108) ----------------
+    // The real chrome.tabs.ungroup(tabIds) (Chrome 88+; manifest min_chrome_version 110 =>
+    // ALWAYS present on supported builds) ungroups the tab outright. At base the chain calls
+    // the never-existing ungroupTab / a rejected update({tabIds}) and parks the tab in a
+    // 'Detached' pill -> RED. Contract: live gid -1, NO 'Detached' group EVER created,
+    // correct wire outcome (ok_ungroup_api, sw-socket mode), zero misclassifications.
+    await t(mode.label + ": R13 ungroup-capable detach ends at gid -1, no 'Detached'", "red", async () => {
+      const env = await makeEnv({ offscreen: mode.offscreen, ungroupApi: true });
+      await detach(env, 7); await env.advance(3000);
+      assert.strictEqual(env.groupId(7), -1, "tab 7 must end UNGROUPED (live gid -1), got gid=" + env.groupId(7));
+      assert.ok(!attached(env, 7), "tab 7 detached");
+      const pills = [...env.ctl.groups.values()].filter((g) => g.title === "Detached");
+      assert.strictEqual(pills.length, 0, "a 'Detached' group must NEVER be created when the ungroup API works");
+      assert.strictEqual(dragDetachLines(env, 7), 0, "zero drag-detach misclassifications (echo is an echo)");
+      if (!mode.offscreen) {   // sw-socket: the per-branch report must reach the wire
+        const grs = env.frames().filter((f) => f.t === "group_remove_result" && f.tabId === 7);
+        assert.ok(grs.some((f) => f.outcome === "ok_ungroup_api"),
+          "group_remove_result must report ok_ungroup_api, got: " + JSON.stringify(grs.map((f) => f.outcome)));
+      } else {
+        assert.ok(/ungrouped from .* \(ungroup\)/.test(env.logText()), "SW log shows the ungroup-API path ran");
+      }
+    });
+
+    // ---------------- GREEN invariant: R14 ungroup-LESS build still uses 'Detached' ----------------
+    // Old/stripped installs (the default fake): the fallback chain must still park the
+    // detached tab in the shared 'Detached' exit group, exactly as today. Green at base
+    // AND post-fix — the fix must NOT delete the fallback.
+    await t(mode.label + ": R14 ungroup-less build still parks in 'Detached'", "green", async () => {
+      const env = await makeEnv({ offscreen: mode.offscreen });
+      assert.strictEqual(typeof env.chrome.tabs.ungroup, "undefined", "fake models an ungroup-LESS build");
+      await detach(env, 7); await env.advance(3000);
+      assert.ok(!attached(env, 7), "tab 7 detached");
+      const dg = env.groupId(7);
+      assert.ok(dg !== null && dg > 1, "fallback parks tab 7 in an exit group (got " + dg + ")");
+      assert.strictEqual(env.groupTitle(dg), "Detached", "exit group keeps the legacy 'Detached' title (got " + env.groupTitle(dg) + ")");
+      assert.strictEqual(dragDetachLines(env, 7), 0, "still zero misclassifications on the fallback path");
+    });
+
+    // ---------------- RED: R15 reconcile ungroups a stray (no 'Detached' spawn) ----------------
+    // reconcileGroupMoves on an UNGROUP-capable build: the unattached stray inside our
+    // group must be UNGROUPED (gid -1), not relocated into a fresh 'Detached' pill.
+    // At base the pass creates 'Detached' via chrome.tabs.group -> RED.
+    await t(mode.label + ": R15 reconcile ungroups stray tab (no 'Detached' spawn)", "red", async () => {
+      const env = await makeEnv({ offscreen: mode.offscreen, ungroupApi: true, attached: null, ourGroups: { "1": true } });
+      await env.settle(() => env.bootDone(), 60);
+      await env.advance(500);
+      const recLog = await vm.runInContext(
+        "(async()=>{ try { await runKeepaliveReconcile(); return sw.log.map(x=>x.msg).join('\\n'); } catch (e) { return 'THREW ' + e; } })()", env.sandbox);
+      await env.settle(() => vm.runInContext("tabTxnTail.size === 0", env.sandbox), 40);
+      await env.advance(3000);
+      assert.strictEqual(env.groupId(7), -1, "stray tab 7 must end UNGROUPED (live gid -1), got gid=" + env.groupId(7));
+      const pills = [...env.ctl.groups.values()].filter((g) => g.title === "Detached");
+      assert.strictEqual(pills.length, 0, "reconcile must NOT spawn a 'Detached' group when ungroup is available");
+      assert.ok(/reconcile: moved unattached tab 7/.test(String(recLog)), "relocation logged; recLog tail: " + String(recLog).slice(-220));
     });
 
     // ---------------- GREEN guards: consent invariants (pass pre AND post fix) ----------------

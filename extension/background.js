@@ -729,8 +729,8 @@ function swConnect() {
     // the first frame (the gear toggle pushes changes live via tab_mode_set afterwards).
     sw.busy = "";   // v0.9.89: a successful hello means we hold the slot again
     swSend({ t: "hello", token: sw.token, name: "hapi-chrome-bridge", version: chrome.runtime.getManifest().version, role: "ext", mode: "sw-socket", tab_mode: sw.tabMode, client_id: sw.clientId, label: sw.clientLabel });
-    // v0.9.47: one-shot capability report → bridge event log (offscreen API ground truth on THIS build).
-    swSend({ t: "ext_diag", offscreen: HAS_OFFSCREEN, getDocs: (chrome.offscreen ? typeof chrome.offscreen.getDocuments : "n/a"), ungroupTab: typeof (chrome.tabs && chrome.tabs.ungroupTab), ua: String(navigator.userAgent || "").slice(0, 120) });
+    // v0.9.47: one-shot capability report → bridge event log (offscreen + ungroup API ground truth on THIS build).
+    swSend({ t: "ext_diag", offscreen: HAS_OFFSCREEN, getDocs: (chrome.offscreen ? typeof chrome.offscreen.getDocuments : "n/a"), ungroupTab: typeof (chrome.tabs && chrome.tabs.ungroupTab), ungroup: typeof (chrome.tabs && chrome.tabs.ungroup), ua: String(navigator.userAgent || "").slice(0, 120) });
     sw.reannounced = false;   // v0.9.47: reset per connection — late agent_list_result self-heals after this loop
     (async () => {   // v0.9.47: re-announce with resolved ownership (isolated mode only)
       const isolated = sw.tabMode === "isolated";
@@ -1546,8 +1546,8 @@ async function hapiGroupRemove(tabId) {
   if (sw.attached[Number(tabId)]) { swLog("group remove skipped (tab attached): " + tabId); return; }
   // v0.9.35: every branch reports its outcome to the bridge (bridge-events.log) so a
   // silently-ignored ungroup is provable on the Pi without opening the SW console —
-  // same observability pattern as notify_check. Chrome 155 strips ungroupTab, and if
-  // update.tabIds is also ignored the old code logged a FALSE success.
+  // same observability pattern as notify_check. v0.9.108: the real chrome.tabs.ungroup
+  // leads the chain; the outcome label proves which path actually ran.
   const report = (outcome, detail) => swSend({ t: "group_remove_result", tabId, outcome, detail });
   try {
     const t = await chrome.tabs.get(tabId);
@@ -1566,17 +1566,33 @@ async function hapiGroupRemove(tabId) {
     }
     if (!ours) { swLog("group: tab " + tabId + " in foreign group '" + (g && g.title) + "' — left alone"); report("foreign_group", "title=" + (g && g.title)); return; }
     let path, moveErr = null;
-    if (typeof chrome.tabs.ungroupTab === "function") {
+    // v0.9.108 (t_3417f79b): chrome.tabs.ungroup(tabIds) is the REAL ungrouping API
+    // (Chrome 88+; manifest min_chrome_version 110 => present on every supported build).
+    // Detach now ends with the tab genuinely ungrouped (gid -1) — NO 'Detached' exit
+    // group on capable builds. The rest of the chain stays as fallback ONLY for
+    // older/stripped builds (keeps third-party installs working).
+    if (typeof chrome.tabs.ungroup === "function") {
+      try {
+        await chrome.tabs.ungroup([tabId]); path = "ungroup";
+      } catch (e) {
+        swLog("group: tabs.ungroup failed for tab " + tabId + ": " + String((e && e.message) || e).slice(0, 160) + " — trying legacy chain");
+      }
+    }
+    if (!path && typeof chrome.tabs.ungroupTab === "function") {
       await chrome.tabs.ungroupTab(tabId); path = "ungroupTab";
-    } else {
-      // v0.9.13 fallback for builds that strip ungroupTab: rewrite the group's member list
-      // WITHOUT this tab — works on standard Chrome (an empty list deletes the group).
+    }
+    if (!path) {
+      // Legacy fallback (v0.9.13). CORRECTED v0.9.108: the old comment here claimed
+      // update({tabIds}) "works on standard Chrome" — it NEVER did: tabGroups.update has
+      // never had a tabIds property (the "Unexpected property" rejection is Chrome being
+      // correct; the v0.9.35 diagnosis blamed the build for a phantom-API call).
       const remaining = (Array.isArray(g.tabs) ? g.tabs : []).filter((x) => x !== tabId);
       try {
         await tg.update(t.groupId, { tabIds: remaining }); path = "fallback_update";
       } catch (e) {
-        // v0.9.36: this build REJECTS update.tabIds ("Unexpected property") — the last
-        // resort is to move the tab into the shared 'Detached' group; the user ungroups from there.
+        // v0.9.36: last resort for builds that reject EVERYTHING above — move the tab into
+        // the shared 'Detached' group (legacy installs only now; on capable builds the
+        // ungroup branch above already returned a real ungroup).
         moveErr = String((e && e.message) || e);
         swLog("group: update.tabIds rejected for tab " + tabId + ": " + moveErr.slice(0, 160));
         const dgId = await detachedGroupId(tg);
@@ -1595,14 +1611,14 @@ async function hapiGroupRemove(tabId) {
     const stillInOriginal = !!(after && Array.isArray(after.tabs) && after.tabs.includes(tabId));
     if (stillInOriginal) {
       swLog("group: tab " + tabId + " STILL in original group after " + path);
-      report(path.startsWith("detached_group") ? "detached_move_failed" : (path === "fallback_update" ? "fallback_no_effect" : "ungrouptab_no_effect"), moveErr ? ("update rejected: " + moveErr.slice(0, 120)) : ("still member of gid " + t.groupId));
+      report(path.startsWith("detached_group") ? "detached_move_failed" : (path === "ungroup" ? "ungroup_no_effect" : path === "fallback_update" ? "fallback_no_effect" : "ungrouptab_no_effect"), moveErr ? ("update rejected: " + moveErr.slice(0, 120)) : ("still member of gid " + t.groupId));
     } else if (path.startsWith("detached_group")) {
       let dt = null; try { const tt = await chrome.tabs.get(tabId); if (typeof tt.groupId === "number" && tt.groupId !== -1) dt = await tg.get(tt.groupId); } catch (_) {}
       swLog("group: tab " + tabId + " moved to '" + ((dt && dt.title) || "?") + "'");
       report("ok_detached_group", "moved to '" + ((dt && dt.title) || "?") + "' gid=" + (dt ? dt.id : "?"));
     } else {
       swLog("group: tab " + tabId + " ungrouped from 'Hapi Agent' (" + path + ")");
-      report(path === "fallback_update" ? "ok_fallback" : "ok_ungrouptab", after ? "gid alive, tab out" : "group deleted");
+      report(path === "ungroup" ? "ok_ungroup_api" : (path === "fallback_update" ? "ok_fallback" : "ok_ungrouptab"), after ? "gid alive, tab out" : "group deleted");
     }
   } catch (e) {
     swLog("group remove FAILED for tab " + tabId + ": " + String((e && e.message) || e));
@@ -3799,7 +3815,8 @@ async function runKeepaliveReconcile() {
     }
     rearmed += bannerRearmed;   // quiet-pass accounting: a re-arm of either kind counts
 
-    // 3) move unattached tabs out of OUR groups into 'Detached' — never touch user-created groups.
+    // 3) get unattached tabs OUT of OUR groups (ungroup API first; 'Detached' exit move only on
+    // ungroup-less builds) — never touch user-created groups.
     const moved = await reconcileGroupMoves(allTabs);
 
     if (pruned === 0 && rearmed === 0 && moved === 0 && Date.now() - lastReconcileOkAt >= 600000) {
@@ -3814,8 +3831,8 @@ async function runKeepaliveReconcile() {
 }
 // Step 3 of runKeepaliveReconcile — resolve which groups are ours (the same sources hapiGroupRemove /
 // hapiSharedGid use: hapi.ourGroups keys, hapi.agentGids bookkeeping, title match on the shared label)
-// and move every UNATTACHED member into the shared 'Detached' group via chrome.tabs.group — the v0.9.36
-// mechanism (ungroupTab is stripped on this build; do NOT call it). Returns the number moved.
+// and get every UNATTACHED member OUT of them: v0.9.108 tries the REAL chrome.tabs.ungroup (Chrome 88+)
+// first — the 'Detached' exit move (v0.9.36) stays only as the fallback for ungroup-less builds. Returns moved count.
 async function reconcileGroupMoves(allTabs) {
   const tg = hapiTabGroups();
   if (!tg) return 0;   // no tabGroups API → can't resolve ownership — leave groups alone (degrades like everything else here)
@@ -3837,7 +3854,7 @@ async function reconcileGroupMoves(allTabs) {
     ours.add(Number(g.id));
   }
   if (!ours.size) return 0;
-  const attachedKeys = new Set(Object.keys(sw.attached));   // read AFTER step 1's prune — freshly pruned tabs are unattached now and belong in 'Detached' too
+  const attachedKeys = new Set(Object.keys(sw.attached));   // read AFTER step 1's prune — freshly pruned tabs are unattached now and belong out of our groups too
   const groupTabs = {};
   for (const t of allTabs || []) {
     if (typeof t.id !== "number" || typeof t.groupId !== "number") continue;
@@ -3852,12 +3869,24 @@ async function reconcileGroupMoves(allTabs) {
   // run): a tab the human attached mid-pass was yanked into 'Detached', its echo then
   // false-detached the fresh attach. Serialized + re-checked + settled is race-proof.
   let moved = 0;
-  let dgId = await detachedGroupId(tg);   // v0.9.36 find-or-remember helper (hapi.detachedGid + title query)
+  let dgId = await detachedGroupId(tg);   // v0.9.36 find-or-remember helper (hapi.detachedGid + title query) — fallback path only
   for (const id of toMove) {
     const tid = Number(id);
+    let how = "";
     const did = await tabTxn(tid, async () => {
       if (sw.attached[tid]) { swLog("reconcile: skip move, tab " + tid + " attached again mid-pass"); return false; }
       try {
+        // v0.9.108 (t_3417f79b): the REAL ungroup API ungroups the stray outright — no
+        // 'Detached' pill on capable builds. settleGid AFTER the ungroup keeps the D3
+        // baseline honest: a late gid -1 echo is then provably an ignored echo.
+        if (typeof chrome.tabs.ungroup === "function") {
+          try {
+            await chrome.tabs.ungroup([tid]);
+            await settleGid(tid);   // D3: baseline = where OUR relocation left the tab (-1)
+            how = "→ ungrouped (ungroup API)";
+            return true;
+          } catch (e) { swLog("reconcile: tabs.ungroup failed for tab " + tid + ": " + String((e && e.message) || e).slice(0, 160) + " — falling back"); }
+        }
         if (dgId == null) {
           // No 'Detached' group yet — create it with this tab (hapiGroupRemove's fallback
           // shape; the group API has no empty-create).
@@ -3868,10 +3897,11 @@ async function reconcileGroupMoves(allTabs) {
           await chrome.tabs.group({ groupId: dgId, tabIds: [tid] });
         }
         await settleGid(tid);   // D3: baseline = where OUR relocation left the tab
+        how = "→ 'Detached'";
         return true;
       } catch (e) { swLog("reconcile: move FAILED for tab " + tid + ": " + String((e && e.message) || e)); return false; }   // best-effort per tab — one bad tab never stops the sweep
     }).catch(() => false);
-    if (did) { moved++; swLog("reconcile: moved unattached tab " + tid + " → 'Detached'"); }
+    if (did) { moved++; swLog("reconcile: moved unattached tab " + tid + " " + how); }
   }
   return moved;
 }

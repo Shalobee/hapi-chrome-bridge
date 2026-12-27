@@ -1586,6 +1586,31 @@ class Suite:
         tail = h.sw_log(sw)[len(log0):]
         check("S9 no drag-detach classification during the churn window",
               "drag-detach" not in tail, tail[-200:])
+        # S9.d (v0.9.108 t_3417f79b): detach PLACEMENT — the phantom-API chain left a
+        # 'Detached' pill on every detach; the real chrome.tabs.ungroup (Chrome 88+)
+        # ends at live gid -1 with NO 'Detached' group ever created. Headless
+        # Chromium's version is not pinned in-repo, so probe the live build and assert
+        # the contract that build actually supports.
+        ung = sw.eval("(async()=>typeof chrome.tabs.ungroup)()")
+
+        def live_gid():
+            return sw.eval("(async()=>{try{return (await chrome.tabs.get(%d)).groupId;}catch(_){return null;}})()" % self.tab_a)
+
+        sw.detach_tab(self.tab_a)
+        if ung == "function":
+            check("S9.d detach lands live gid -1 (ungroup API present in headless)",
+                  poll_until(lambda: live_gid() == -1, 6, 0.5),
+                  "ungroup probe=%s live_gid=%s" % (ung, live_gid()))
+            n_pills = sw.eval("(async()=>(await chrome.tabGroups.query({title:'Detached'})).length)()")
+            check("S9.d NO 'Detached' group exists after detach (ungroup-capable build)",
+                  n_pills == 0, "Detached groups: %s" % n_pills)
+        else:
+            check("S9.d headless build LACKS ungroup (%s) — detach parks in 'Detached' fallback" % ung,
+                  poll_until(lambda: sw.eval(
+                      "(async()=>{try{const g=await chrome.tabGroups.get((await chrome.tabs.get(%d)).groupId);"
+                      "return g&&g.title==='Detached';}catch(_){return false;}})()" % self.tab_a), 6, 0.5))
+        sw.attach_tab(self.tab_a)
+        check("S9.d re-attached for the drag controls below", poll_until(attached, 4, 0.5))
         # Positive control 1: a REAL drag-out still detaches (the fix adds no
         # grace window). Move the tab into a fresh user group ("Work").
         sw.eval("(async()=>{const g=await chrome.tabs.group({tabIds:[%d]});"
