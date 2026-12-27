@@ -17,3 +17,6 @@ out/
 .gemini/
 D3_PLAN.md
 UNGROUP_PLAN.md
+
+# runtime pairing records — never publish
+.hapi_clients.json
