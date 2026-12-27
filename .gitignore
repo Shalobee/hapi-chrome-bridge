@@ -1,12 +1,18 @@
-bundles/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# secrets + per-user state — never commit
 .env
 .hapi_token
+.hapi_tasks.json
+.hapi_clients.json
+bridge/.hapi_runs/
+bridge/.hapi_gateway_sids.json
+
+# logs / build artifacts
 out/
-__pycache__/
-.pytest_cache/
-*.pyc
-PROGRESS.md
-HANDOFF.md
-.hapi_runs/
-*.log
-stderr*
+
+# harness-local MCP registration (machine-specific absolute paths — never ship in tarballs)
+.gemini/
+D3_PLAN.md

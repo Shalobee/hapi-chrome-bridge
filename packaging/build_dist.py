@@ -35,7 +35,7 @@ FILES = [
     "tests_sechardening.py",
     "tests_holds.js", "tests_offscreen.js", "tests_offparity_bg.js",
     "tests_typecap.py", "tests_typecancel.js", "tests_release_e2e.py",
-    "tests_retry_timeout.py", "tests_mcp_stdio.py",
+    "tests_retry_timeout.py", "tests_mcp_stdio.py", "tests_group_churn.js",
     "bridge/backends/hermes.yaml", "bridge/backends/opencode.yaml", "bridge/backends/claude.yaml", "bridge/backends/gemini.yaml", "bridge/backends/README.md",
 ]
 

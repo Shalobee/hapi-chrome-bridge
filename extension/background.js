@@ -586,9 +586,16 @@ async function doOpenTab(args, ctx) {
   // so CDP ops work on any http(s) tab with zero grants. The scripting-era permitted flag is gone.
   // v0.9.47: bridge stamps open_tab ops with the opener's resolved agent — file the new tab
   // under that agent's group so isolated mode grants it to the right workflow immediately.
+  // D3: attach + group filing run in the tab's txn queue (a churn event for this brand-new
+  // tab can no longer interleave mid-attach). bannerArm stays OUTSIDE the txn (pinned T23
+  // ordering: resolveAttach before bannerArm) and does its own hold+attach.
   const targetAgent = await attachTargetAgent(String((args && args.op_agent) || "").toLowerCase());
-  await resolveAttach(tab.id, meta, targetAgent);
-  const gres = await hapiGroupAdd(tab.id, targetAgent);
+  const gres = await tabTxn(tab.id, async () => {
+    await resolveAttach(tab.id, meta, targetAgent);
+    const g = await hapiGroupAdd(tab.id, targetAgent);
+    await settleGid(tab.id);   // D3: baseline = where OUR action left the new tab
+    return g;
+  });
   // v0.9.98 F1: banner inject runs AFTER attach completes (the tab must be drivable first);
   // open_tab has no in-flight cdp() session, so bannerArm does its own hold+attach.
   if (ctx.bannerOn !== false && await bannerCfgOn()) {
@@ -963,6 +970,49 @@ function stopHeartbeat() {
 }
 // v0.9.47: last reported ownership per attached tab — dedupes tab_agent frames on re-drops.
 const swTabOwners = {};
+// v0.9.107 (defect D3): group-churn race bookkeeping — in-memory ONLY (no storage schema,
+// no wire frames, no permissions). tabSettledGid = the gid our LAST COMPLETED action left
+// the tab in. A group event whose live group still matches that baseline is our OWN echo
+// (throttled/delivered late), never a user drag; only live!=settled means the human moved
+// it. There is deliberately NO time window anywhere: a stale echo is recognized by state,
+// which survives arbitrary event delay (and an MV3 SW restart loses the baseline, which
+// only falls back to acting on live state — never to a timer).
+const tabSettledGid = new Map();
+async function liveGid(tabId) {   // null = tab unreadable/gone; -1 = ungrouped
+  try { const t = await chrome.tabs.get(Number(tabId)); return typeof t.groupId === "number" ? t.groupId : -1; }
+  catch (_) { return null; }
+}
+async function settleGid(tabId) {
+  const g = await liveGid(tabId);
+  if (g === null) tabSettledGid.delete(Number(tabId)); else tabSettledGid.set(Number(tabId), g);
+}
+// tabTxn: every per-tab membership mutation (explicit attach/detach, event classification,
+// boot heals, auto-follow, mirror) runs SERIALIZED per tab, so a popup detach, the Chrome
+// echo it generates, and the next attach can never interleave mid-flight (the churn race).
+// A stuck predecessor is waited for up to TAB_TXN_WAIT_MS and then left in flight (never
+// killed) so late results still settle consistently. NEVER call tabTxn for the same tab
+// from inside a txn body (deadlock), and boot() must never await one (boot completes the
+// first classifier hop, which would self-deadlock).
+const TAB_TXN_WAIT_MS = 5000;
+const tabTxnTail = new Map();
+async function tabTxnWait(prev) {
+  if (!prev) return;
+  const raced = await Promise.race([prev.then(() => "done", () => "done"), new Promise((r) => setTimeout(() => r("cap"), TAB_TXN_WAIT_MS))]);
+  if (raced === "cap") swLog("txn: predecessor on tab still in flight after " + TAB_TXN_WAIT_MS + "ms — proceeding");
+}
+function tabTxn(tabId, fn) {
+  const key = Number(tabId);
+  const prev = tabTxnTail.get(key);
+  const run = (async () => { await tabTxnWait(prev); return fn(); })();
+  tabTxnTail.set(key, run);
+  run.then(() => { if (tabTxnTail.get(key) === run) tabTxnTail.delete(key); },
+           () => { if (tabTxnTail.get(key) === run) tabTxnTail.delete(key); });
+  return run;
+}
+// D3 (cold wake): resolveDetach marks every tab it tears down; boot's snapshot assign
+// then drops any marked tab, so a detach that committed AFTER boot's initial storage
+// read can never be resurrected by the hydrate (consent revoked during boot stands).
+const coldDetachIds = new Set();
 // v0.9.104 (defect F2): attach bookkeeping split out of the WS frame send so OFFSCREEN
 // installs get the same registry semantics as sw-socket: hapi.attached persistence, agent
 // ownership stamp, journaling and paused-pill re-arm all key off this state. The
@@ -1109,6 +1159,7 @@ async function resolveAttach(tabId, meta, agentHint) {
   }
 }
 async function resolveDetach(tabId) {
+  coldDetachIds.add(String(tabId));   // D3 cold-wake marker (see boot + coldDetachIds)
   if (HAS_OFFSCREEN) {
     await ensureOffscreen();
     const r = await sendToOffscreen("detach", { tabId });
@@ -1150,7 +1201,21 @@ function hapiTabGroups() { return (typeof chrome !== "undefined" && chrome.tabGr
 async function hapiGroupLabel() {
   try { const r = await chrome.storage.local.get(["hapi"]); return (((r.hapi || {}).groupLabel) || HAPI_GROUP_TITLE).toString().slice(0, 40); } catch (_) { return HAPI_GROUP_TITLE; }
 }
+// v0.9.107 (defect D3): swOurGroups — a SYNCHRONOUS in-memory mirror of the tracked group
+// ids (hapi.ourGroups ∪ hapi.agentGids). Pre-fix the classifier read the persisted blob
+// AFTER our own chrome.tabs.group resolved but BEFORE recordOurGroup's storage write
+// landed, so our fresh group looked "not ours" and the tab we just attached was
+// false-detached by its own echo. The mirror is filled the instant a gid is minted/adopted
+// (no await between the group call and the .add) and hydrated at boot + after setConfig.
+const swOurGroups = new Set();
+function hydrateOurGroups(h) {
+  swOurGroups.clear();
+  const dg = Number((h || {}).detachedGid);
+  for (const gid of Object.keys((h || {}).ourGroups || {})) { const n = Number(gid); if (Number.isFinite(n) && n !== dg) swOurGroups.add(n); }
+  for (const gid of Object.values((h || {}).agentGids || {})) { const n = Number(gid); if (Number.isFinite(n) && n !== dg) swOurGroups.add(n); }
+}
 async function recordOurGroup(gid) {
+  swOurGroups.add(Number(gid));   // D3: mirror FIRST — synchronous, before any await
   try { const r = await chrome.storage.local.get(["hapi"]); const c = r.hapi || {}; c.ourGroups = c.ourGroups || {}; c.ourGroups[gid] = true; await chrome.storage.local.set({ hapi: c }); } catch (_) {}
 }
 // v0.9.47 per-agent tab isolation helpers. The mode is OWNED by the extension (gear toggle in
@@ -1183,6 +1248,7 @@ async function ownerForGroupTitle(title) {
 // when the storage.onChanged event is missed or sw.agents isn't populated yet (ISSUE #1: clearing a
 // custom label left the old group title behind). Written on every ensureAgentGroup resolution + lazy create.
 async function recordAgentGid(agent, gid) {
+  swOurGroups.add(Number(gid));   // D3: mirror FIRST (see recordOurGroup)
   try { const r = await chrome.storage.local.get(["hapi"]); const h = r.hapi || {}; h.agentGids = h.agentGids || {}; h.agentGids[String(agent).toLowerCase()] = Number(gid); await chrome.storage.local.set({ hapi: h }); } catch (_) {}
 }
 // v0.9.49: retitle every tracked per-agent group to its agent's CURRENT label (race-safe — no old-label
@@ -1219,12 +1285,12 @@ async function ensureAgentGroup(agent) {
     const r = await chrome.storage.local.get(["hapi"]);
     for (const gid of Object.keys(((r.hapi || {}).ourGroups) || {})) {
       let g; try { g = await tg.get(gid); } catch (_) { continue; }
-      if (g && String(g.title || "").trim() === label) { recordAgentGid(agent, Number(gid)); return Number(gid); }
+      if (g && String(g.title || "").trim() === label) { await recordAgentGid(agent, Number(gid)); return Number(gid); }   // D3: awaited — the attach command must not answer while this RMW is in flight
     }
   } catch (_) {}
   try {   // untracked but live (user renamed it back / tracking lost) — adopt it
     const all = await tg.query({});
-    for (const g of all || []) { if (String(g.title || "").trim() === label) { await recordOurGroup(Number(g.id)); recordAgentGid(agent, Number(g.id)); return Number(g.id); } }
+    for (const g of all || []) { if (String(g.title || "").trim() === label) { await recordOurGroup(Number(g.id)); await recordAgentGid(agent, Number(g.id)); return Number(g.id); } }   // D3: awaited
   } catch (_) {}
   return null;
 }
@@ -1239,40 +1305,43 @@ async function attachTargetAgent(hint) {
 }
 // v0.9.13 shared group: ONE "Hermes" group holds every attached tab (Claude-in-Chrome
 // style — a single visible target to drag tabs into). Returns the live gid of an
-// existing tracked group, or null when none is alive. Titled matches win; an unlabeled
-// leftover WE created is usable as fallback.
+// existing tracked group, or null when none is alive.
+// v0.9.107 (defect D3): UNLABELED groups are no longer usable as fallback, and the
+// 'Detached' exit group is never a target — a churn-minted untitled group (or our own
+// exit group, if a storage race ever tracked it) must never absorb a re-attached tab.
+// Pre-permission unlabeled leftovers are still handled by hapiGroupAdd's adopt path and
+// hapiMergeGroups (both exclude 'Detached' now), so nothing regresses there.
 async function hapiSharedGid() {
   const tg = hapiTabGroups();
   if (!tg) return null;
-  let gids = [];
-  try { const r = await chrome.storage.local.get(["hapi"]); gids = Object.keys(((r.hapi || {}).ourGroups) || {}); } catch (_) {}
-  let fallback = null;
+  let h = {};
+  try { const r = await chrome.storage.local.get(["hapi"]); h = r.hapi || {}; } catch (_) {}
+  const gids = Object.keys(h.ourGroups || {});
   for (const gid of gids) {
     let g; try { g = await tg.get(gid); } catch (_) { continue; }   // group gone — skip
     if (!g) continue;
     const title = String(g.title || "").trim();
+    if (title === DETACHED_GROUP_TITLE || Number(gid) === Number(h.detachedGid)) continue;   // exit group is never a target
     if (title === HAPI_GROUP_TITLE || title === (await hapiGroupLabel())) return Number(gid);
-    if (fallback === null && !title) fallback = Number(gid);
   }
   // v0.9.14: tracking can be LOST (storage races / config overwrites). Re-adopt any LIVE
   // group that still looks like ours — titled "Hermes" AND blue — so we keep ONE shared
   // group instead of spawning a second one. User groups are never blue+labeled by us, and
   // adoption only affects grouping: attach consent is still the drag itself.
-  if (fallback === null) {
-    try {
-      const label = await hapiGroupLabel();
-      const all = await tg.query({});
-      for (const g of all || []) {
-        const title = String(g.title || "").trim();
-        if ((title === HAPI_GROUP_TITLE || title === label) && String(g.color || "") === "blue") {
-          await recordOurGroup(Number(g.id));
-          swLog("group: re-adopted live Hermes group gid " + g.id);
-          return Number(g.id);
-        }
+  try {
+    const label = await hapiGroupLabel();
+    const all = await tg.query({});
+    for (const g of all || []) {
+      const title = String(g.title || "").trim();
+      if (title === DETACHED_GROUP_TITLE || Number(g.id) === Number(h.detachedGid)) continue;
+      if ((title === HAPI_GROUP_TITLE || title === label) && String(g.color || "") === "blue") {
+        await recordOurGroup(Number(g.id));
+        swLog("group: re-adopted live Hermes group gid " + g.id);
+        return Number(g.id);
       }
-    } catch (_) {}
-  }
-  return fallback;
+    }
+  } catch (_) {}
+  return null;
 }
 // v0.9.13: pre-shared-group attaches each created its OWN single-tab "Hermes" group, so a
 // long-lived install accumulates several. Consolidate every live tracked group into one —
@@ -1286,20 +1355,24 @@ async function hapiMergeGroups() {
   try {
     const label = await hapiGroupLabel();
     const all = await tg.query({});
+    let hh = {}; try { const r = await chrome.storage.local.get(["hapi"]); hh = r.hapi || {}; } catch (_) {}
     for (const g of all || []) {
       const title = String(g.title || "").trim();
+      if (title === DETACHED_GROUP_TITLE || Number(g.id) === Number(hh.detachedGid)) continue;   // D3: the exit group is never consolidated
       if ((title === HAPI_GROUP_TITLE || title === label) && String(g.color || "") === "blue") {
         await recordOurGroup(Number(g.id));
       }
     }
   } catch (_) {}
   let gids = [];
-  try { const r = await chrome.storage.local.get(["hapi"]); gids = Object.keys(((r.hapi || {}).ourGroups) || {}); } catch (_) { return; }
+  let h = {};
+  try { const r = await chrome.storage.local.get(["hapi"]); h = r.hapi || {}; gids = Object.keys(h.ourGroups || {}); } catch (_) { return; }
   const live = [];
   for (const gid of gids) {
     let g; try { g = await tg.get(gid); } catch (_) { continue; }
     if (!g) continue;
     const title = String(g.title || "").trim();
+    if (title === DETACHED_GROUP_TITLE || Number(gid) === Number(h.detachedGid)) continue;   // D3: never fold/move the exit group
     if (title === HAPI_GROUP_TITLE || title === (await hapiGroupLabel()) || !title) {
       live.push({ gid: Number(gid), tabs: Array.isArray(g.tabs) ? g.tabs : [] });
     }
@@ -1307,14 +1380,23 @@ async function hapiMergeGroups() {
   if (live.length <= 1) return;
   const keep = live[0];
   for (const other of live.slice(1)) {
+    // D3: only consolidate members WE ATTACHED — dragging an unattached (user) tab out of
+    // its group is not ours to do, and it fed reconcile/churn ghosts on boot.
+    const mine = other.tabs.filter((id) => sw.attached[Number(id)]);
+    if (!mine.length) continue;
     try {
-      await chrome.tabs.group({ groupId: keep.gid, tabIds: other.tabs });   // members move in; emptied group auto-deletes
-      swLog("group merge: moved " + other.tabs.length + " tabs gid " + other.gid + " → shared gid " + keep.gid);
+      await chrome.tabs.group({ groupId: keep.gid, tabIds: mine });   // members move in; emptied group auto-deletes
+      swLog("group merge: moved " + mine.length + " tabs gid " + other.gid + " → shared gid " + keep.gid);
     } catch (e) { swLog("group merge FAILED for gid " + other.gid + ": " + String((e && e.message) || e)); }
   }
 }
 async function hapiGroupAdd(tabId, agentHint) {
   try {
+    // D3 (agy hardening): membership filing is only for tabs the SW currently has
+    // ATTACHED. A late/un-await caller (boot heal, mirror, stale replay) hitting a tab the
+    // human just detached must never move it back into our group — the consent violation
+    // direction of the churn race.
+    if (!sw.attached[Number(tabId)]) { swLog("group add skipped (tab not attached): " + tabId); return null; }
     const t = await chrome.tabs.get(tabId);
     // v0.9.53: resolve the target FIRST — an already-grouped tab must be checked against where it
     // SHOULD be, so a tab stranded in the wrong group (classic: 'Detached' after a detach) gets MOVED
@@ -1329,7 +1411,12 @@ async function hapiGroupAdd(tabId, agentHint) {
         try {
           const g = await tg.get(t.groupId);
           const members = (await chrome.tabs.query({})).filter((x) => x.groupId === t.groupId).length;
-          if ((!g || !String(g.title || "").trim()) && members <= 1) {
+          let hhAdopt = {}; try { const r = await chrome.storage.local.get(["hapi"]); hhAdopt = r.hapi || {}; } catch (_) {}
+          // D3: our 'Detached' exit group is NEVER adopted as ours (churn mints untitled
+          // leftovers constantly — pre-fix one could become the shared target).
+          const gTitle = String((g && g.title || "")).trim();
+          if (gTitle !== DETACHED_GROUP_TITLE && Number(t.groupId) !== Number(hhAdopt.detachedGid) &&
+              (!g || !gTitle) && members <= 1) {
             await tg.update(t.groupId, { title: await hapiGroupLabel(), color: "blue" });
             await recordOurGroup(t.groupId);
             swLog("group: adopted unlabeled single-tab group gid " + t.groupId + " for tab " + tabId);
@@ -1350,8 +1437,10 @@ async function hapiGroupAdd(tabId, agentHint) {
       } catch (_) {}
       if (wantGid !== null) {
         if (t.groupId === wantGid) return null;   // already where it belongs — quiet skip (`hapi groups` shows state)
+        swOurGroups.add(Number(wantGid));   // D3: mirror BEFORE the move — the echo it fires (delivered before the call resolves) must classify our target as ours
         try {
           await chrome.tabs.group({ groupId: wantGid, tabIds: [tabId] });
+          await recordOurGroup(wantGid);   // D3: awaited — no un-awaited RMW outlives the txn
           swLog("group: tab " + tabId + " moved gid " + t.groupId + " → " + wantGid + (target ? " (" + target + "'s group)" : " (shared)"));
           return { gid: wantGid };
         } catch (e) {
@@ -1380,8 +1469,9 @@ async function hapiGroupAdd(tabId, agentHint) {
         }
       }
       const ng = await chrome.tabs.group({ tabIds: [tabId] });
+      swOurGroups.add(Number(ng));   // D3: mirror the fresh gid SYNCHRONOUSLY — its onUpdated echo can already be queued
       await recordOurGroup(ng);
-      recordAgentGid(target, ng);   // v0.9.49: remember this gid so label renames can retitle it later
+      await recordAgentGid(target, ng);   // v0.9.49 + D3: awaited — no un-awaited RMW can outlive the attach
       const tg2 = hapiTabGroups();
       if (tg2) {
         try {
@@ -1399,8 +1489,10 @@ async function hapiGroupAdd(tabId, agentHint) {
     // attached tabs (and the single target drag-to-attach watches).
     const shared = await hapiSharedGid();
     if (shared !== null) {
+      swOurGroups.add(Number(shared));   // D3: mirror BEFORE the join — the echo (emitted before the call resolves) must classify our group as ours
       try {
         await chrome.tabs.group({ groupId: shared, tabIds: [tabId] });
+        await recordOurGroup(shared);   // D3: awaited
         swLog("group: tab " + tabId + " → joined shared Hermes group (gid " + shared + ")");
         return { gid: shared };
       } catch (e) {
@@ -1408,6 +1500,7 @@ async function hapiGroupAdd(tabId, agentHint) {
       }
     }
     const gid = await chrome.tabs.group({ tabIds: [tabId] });
+    swOurGroups.add(Number(gid));   // D3: mirror the fresh gid SYNCHRONOUSLY — its onUpdated echo can already be queued
     await recordOurGroup(gid);
     const tg = hapiTabGroups();
     if (tg) {
@@ -1446,6 +1539,11 @@ async function detachedGroupId(tg) {
   return null;
 }
 async function hapiGroupRemove(tabId) {
+  // D3 (agy hardening): the exit move is for tabs the SW still has attached. A stale /
+  // replayed / un-awaited remove must never yank a tab that has since been re-attached
+  // (the yank direction of the churn race — the per-tab txn queue orders it, this guard
+  // makes ordering mistakes harmless).
+  if (sw.attached[Number(tabId)]) { swLog("group remove skipped (tab attached): " + tabId); return; }
   // v0.9.35: every branch reports its outcome to the bridge (bridge-events.log) so a
   // silently-ignored ungroup is provable on the Pi without opening the SW console —
   // same observability pattern as notify_check. Chrome 155 strips ungroupTab, and if
@@ -3475,6 +3573,7 @@ async function runInTab(tabId, op, args, ctx) {
 async function boot() {
   const r = await chrome.storage.local.get(["hapi"]);
   const cfg = r.hapi || {};
+  hydrateOurGroups(cfg);   // D3: seed the synchronous group-membership mirror (detachedGid excluded)
   // v0.9.3 one-shot boot diagnostic: which browser is this SW REALLY in, and
   // what does its API surface look like? (2026-10-19: Chrome 155 reported but
   // sw-socket mode active + chrome.tabs.ungroupTab missing — need ground truth.)
@@ -3499,12 +3598,25 @@ async function boot() {
     // group self-heal as the sw-socket branch (hapi.attached is now maintained by the
     // resolveAttach mirror in this mode too).
     const savedOff = Object.assign({}, fresh.attached || {});
+    const storageOffKeys = Object.keys(fresh.attached || {});   // D3: keys as boot found them (prune shrinks savedOff below)
     for (const tabId of Object.keys(savedOff)) {
       try { await chrome.tabs.get(Number(tabId)); }
       catch (_) { delete savedOff[tabId]; }
     }
-    sw.attached = savedOff;
-    if (Object.keys(savedOff).length !== Object.keys(fresh.attached || {}).length) { fresh.attached = savedOff; await chrome.storage.local.set({ hapi: fresh }); }
+    sw.attached = savedOff;   // hydrate the mirror on every wake (Take-over guard needs it)
+    // D3 (cold wake): a detach committed AFTER boot's initial storage read (a direct
+    // resolveDetach landing during the prune awaits) must never be resurrected by this
+    // snapshot assign — resolveDetach marks the tab, and the marks carry the delete
+    // forward past the assign. Storage side is already safe: the prune write below is
+    // a delete-only RMW against a fresh read.
+    for (const tid of coldDetachIds) delete sw.attached[tid];
+    coldDetachIds.clear();
+    if (Object.keys(savedOff).length !== storageOffKeys.length) {
+      const cur = (await chrome.storage.local.get(["hapi"])).hapi || {};
+      cur.attached = Object.assign({}, cur.attached || {});
+      for (const tid of storageOffKeys) if (!(tid in savedOff)) delete cur.attached[tid];
+      await chrome.storage.local.set({ hapi: cur });
+    }
     // v0.9.106 (defect O5c): the attach registry lived in TWO stores — the doc's
     // storage.session "attached" (announce payloads, assertAttached) and this SW's
     // storage.local hapi.attached (Take over guard, exec origin lookups) — and boot's prune
@@ -3512,8 +3624,17 @@ async function boot() {
     // from the doc's stale cache. Decision: the SW's storage.local copy is the SINGLE
     // SOURCE OF TRUTH (it owns attach consent + pruning); every boot wake pushes it to the
     // doc as a replaceAll (syncAttached) so both views are identical from that moment on.
-    await sendToOffscreen("syncAttached", { attached: savedOff });
-    for (const tid of Object.keys(savedOff)) { try { hapiGroupAdd(Number(tid), String((savedOff[tid] || {}).agent || "")); } catch (_) {} }
+    await sendToOffscreen("syncAttached", { attached: sw.attached });   // D3: merged LIVE state (not the stale snapshot) — a detach handled during boot must not be re-announced by the doc
+    // D3e: boot heals run through the per-tab queue with an attachment re-check at EXECUTION
+    // time — an explicit detach that arrived during boot is queued and runs first (or the
+    // heal sees the tab unattached and skips). boot itself never AWAITs these txns (the
+    // first classifier hop would self-deadlock); hapiGroupAdd stays verbatim inside.
+    for (const tid of Object.keys(savedOff)) {
+      tabTxn(Number(tid), () => {
+        if (!sw.attached[Number(tid)]) { swLog("boot heal skipped (tab not attached): " + tid); return; }
+        return hapiGroupAdd(Number(tid), String((savedOff[tid] || {}).agent || "")).then(() => settleGid(Number(tid)));
+      }).catch(() => {});
+    }
     // The human's Take over must survive an SW wake in offscreen mode too (v0.9.98
     // design fix (ii) is mode-agnostic): restore swPaused from hapiPaused (prune gone
     // tabs) and re-render the paused pill so Resume lands again.
@@ -3535,14 +3656,19 @@ async function boot() {
     // Restore attached tabs from storage (survives SW termination). Drop any
     // whose tab no longer exists.
     const saved = Object.assign({}, cfg.attached || {});
+    const storageKeys = Object.keys(cfg.attached || {});   // D3: keys as boot found them (prune shrinks saved below)
     for (const tabId of Object.keys(saved)) {
       try { await chrome.tabs.get(Number(tabId)); }
       catch (_) { delete saved[tabId]; }
     }
-    sw.attached = saved;
-    if (Object.keys(saved).length !== Object.keys(cfg.attached || {}).length) {
-      cfg.attached = saved;
-      await chrome.storage.local.set({ hapi: cfg });
+    sw.attached = saved;   // hydrate (mirrors the offscreen branch above)
+    for (const tid of coldDetachIds) delete sw.attached[tid];   // D3 (cold wake): see offscreen branch
+    coldDetachIds.clear();
+    if (Object.keys(saved).length !== storageKeys.length) {
+      const cur = (await chrome.storage.local.get(["hapi"])).hapi || {};
+      cur.attached = Object.assign({}, cur.attached || {});
+      for (const tid of storageKeys) if (!(tid in saved)) delete cur.attached[tid];   // D3: delete-only (never re-add the stale snapshot)
+      await chrome.storage.local.set({ hapi: cur });
     }
     // v0.7.2 self-heal: re-group restored tabs on every SW wake. Covers tabs
     // attached before the group feature existed (no attachTab event fires for
@@ -3550,7 +3676,12 @@ async function boot() {
     // v0.9.60: pass each tab's PERSISTED owning agent as the hint — without it, self-heal fell
     // back to the panel picker (agentPick) and could re-file a correctly-owned tab under whatever
     // was last picked in the UI (live bug 2026-10-25). Empty owner → old fallback behavior.
-    for (const tid of Object.keys(saved)) { try { hapiGroupAdd(Number(tid), String((saved[tid] || {}).agent || "")); } catch (_) {} }
+    for (const tid of Object.keys(saved)) {
+      tabTxn(Number(tid), () => {
+        if (!sw.attached[Number(tid)]) { swLog("boot heal skipped (tab not attached): " + tid); return; }
+        return hapiGroupAdd(Number(tid), String((saved[tid] || {}).agent || "")).then(() => settleGid(Number(tid)));
+      }).catch(() => {});
+    }
     // v0.9.63 T1: prune netArmed entries for tabs that are gone (closed since last arm) — a dead
     // armed flag would otherwise re-arm forever on every SW wake; persist the pruned object once.
     if (cfg.netArmed && Object.keys(cfg.netArmed).length) {
@@ -3715,19 +3846,32 @@ async function reconcileGroupMoves(allTabs) {
   }
   const toMove = groupMovePlan(groupTabs, attachedKeys);   // NEVER includes attached tabs
   if (!toMove.length) return 0;
-  let dgId = await detachedGroupId(tg);   // v0.9.36 find-or-remember helper (hapi.detachedGid + title query)
-  if (dgId == null) {
-    // No 'Detached' group yet — create it with the first tab, exactly like hapiGroupRemove's fallback path.
-    try {
-      dgId = await chrome.tabs.group({ tabIds: [toMove[0]] });
-      try { await tg.update(dgId, { title: DETACHED_GROUP_TITLE }); } catch (_) {}
-      try { const c = (await chrome.storage.local.get(["hapi"])).hapi || {}; c.detachedGid = dgId; await chrome.storage.local.set({ hapi: c }); } catch (_) {}
-    } catch (e) { swLog("reconcile: create 'Detached' group FAILED: " + String((e && e.message) || e)); return 0; }
-  }
+  // D3: every relocation runs in the tab's TRANSACTION queue with a live attachment
+  // re-check at execution time, and settles the baseline after moving. The old path moved
+  // from the snapshot (create-with-first-tab relocated toMove[0] BEFORE any guard could
+  // run): a tab the human attached mid-pass was yanked into 'Detached', its echo then
+  // false-detached the fresh attach. Serialized + re-checked + settled is race-proof.
   let moved = 0;
+  let dgId = await detachedGroupId(tg);   // v0.9.36 find-or-remember helper (hapi.detachedGid + title query)
   for (const id of toMove) {
-    try { await chrome.tabs.group({ groupId: dgId, tabIds: [id] }); moved++; swLog("reconcile: moved unattached tab " + id + " → 'Detached'"); }
-    catch (e) { swLog("reconcile: move FAILED for tab " + id + ": " + String((e && e.message) || e)); }   // best-effort per tab — one bad tab never stops the sweep
+    const tid = Number(id);
+    const did = await tabTxn(tid, async () => {
+      if (sw.attached[tid]) { swLog("reconcile: skip move, tab " + tid + " attached again mid-pass"); return false; }
+      try {
+        if (dgId == null) {
+          // No 'Detached' group yet — create it with this tab (hapiGroupRemove's fallback
+          // shape; the group API has no empty-create).
+          dgId = await chrome.tabs.group({ tabIds: [tid] });
+          try { await tg.update(dgId, { title: DETACHED_GROUP_TITLE }); } catch (_) {}
+          try { const c = (await chrome.storage.local.get(["hapi"])).hapi || {}; c.detachedGid = dgId; await chrome.storage.local.set({ hapi: c }); } catch (_) {}
+        } else {
+          await chrome.tabs.group({ groupId: dgId, tabIds: [tid] });
+        }
+        await settleGid(tid);   // D3: baseline = where OUR relocation left the tab
+        return true;
+      } catch (e) { swLog("reconcile: move FAILED for tab " + tid + ": " + String((e && e.message) || e)); return false; }   // best-effort per tab — one bad tab never stops the sweep
+    }).catch(() => false);
+    if (did) { moved++; swLog("reconcile: moved unattached tab " + tid + " → 'Detached'"); }
   }
   return moved;
 }
@@ -3772,8 +3916,15 @@ chrome.alarms.onAlarm.addListener((a) => {
 });
 
 // ---------- tab lifecycle ----------
-chrome.tabs.onRemoved.addListener(async (tabId) => {
-  try { await resolveDetach(tabId); } catch (_) {}
+chrome.tabs.onRemoved.addListener((tabId) => {
+  // D3: cleanup is a membership mutation too — serialize behind any in-flight attach/detach
+  // for the tab (a close racing a re-attach must not have its detach reordered), and drop
+  // the settled baseline with the tab.
+  tabTxn(tabId, async () => {
+    try { await resolveDetach(tabId); } catch (_) {}
+    tabSettledGid.delete(Number(tabId));
+    for (const k of Object.keys(swTabOwners)) { if (Number(k) === Number(tabId)) delete swTabOwners[k]; }
+  }).catch(() => {});
 });
 // AUTO-FOLLOW: if a new tab opens from an origin we already have attached
 // (e.g. Canva opens a design in a new tab), attach it too and detach the
@@ -3803,80 +3954,108 @@ chrome.tabs.onCreated.addListener(async (tab) => {
     try { details = await chrome.tabs.get(tab.id); } catch (_) { return; }
     if (!details.url || !/^https?:/i.test(details.url)) return;
     if (new URL(details.url).origin !== newOrigin) return;
-    const meta = { title: details.title, url: details.url, origin: newOrigin };
-    await resolveAttach(tab.id, meta);
-    await resolveDetach(oldTabId);
+    // D3: both mutations go through the per-tab queues, and we re-check attachment AFTER
+    // the 800ms wait — if the human attached or detached either tab during the wait, their
+    // explicit choice (a queued txn) stands; auto-follow must not reorder it or resurrect
+    // a consent the human just revoked on the new tab.
+    if (sw.attached[tab.id]) return;
+    await tabTxn(tab.id, () => resolveAttach(tab.id, { title: details.title, url: details.url, origin: newOrigin }));
+    await tabTxn(oldTabId, async () => { await resolveDetach(oldTabId); await settleGid(oldTabId); });
   } catch (_) {}
 });
+// v0.9.107 (defect D3): isOurGid — membership truth for the classifier. 'Detached' (the
+// exit group) is NEVER ours; adoption stays the strict existing heuristics (shared: our
+// title AND blue; isolated: an agent's label title) — user groups are never adopted.
+async function isOurGid(gid) {
+  if (typeof gid !== "number" || gid === -1) return false;
+  let h = {}; try { h = (await chrome.storage.local.get(["hapi"])).hapi || {}; } catch (_) {}
+  const tg = hapiTabGroups();
+  let g = null; if (tg) { try { g = await tg.get(gid); } catch (_) {} }
+  const title = String((g && g.title) || "").trim();
+  if (title === DETACHED_GROUP_TITLE || Number(h.detachedGid) === gid) return false;   // exit group is never ours
+  if (swOurGroups.has(gid)) return true;                                               // D3 synchronous mirror — truth before the storage write lands
+  if ((h.ourGroups || {})[gid]) return true;
+  if (Object.values(h.agentGids || {}).some((x) => Number(x) === gid)) return true;
+  if (!g) return false;
+  let adopt = (title === HAPI_GROUP_TITLE || title === (await hapiGroupLabel())) && String(g.color || "") === "blue";
+  if (!adopt && (await hapiTabMode()) === "isolated") {
+    for (const a of sw.agents) { if (title === await agentLabelFor(a)) { adopt = true; break; } }
+  }
+  if (adopt) { await recordOurGroup(gid); swLog("group: re-adopted gid " + gid + " on drag"); }
+  return adopt;
+}
 // v0.9.13 drag-to-attach (Claude-in-Chrome style): dragging a tab INTO our shared Hermes
 // group grants access; dragging an attached tab OUT of it revokes access. Chrome reports
 // both as groupId changes on tabs.onUpdated. If a build ever stops reporting them, the
 // worst case is a stale attach until manual detach — never a false grant.
+// v0.9.107 (defect D3): the EVENT gid is a trigger only — classification re-reads the
+// LIVE group and compares against the settled baseline (tabSettledGid), so our own
+// throttled/delayed group-move echoes can no longer false-detach a re-attached tab or
+// false-attach a detached one (both were silent consent breakage). Decision table,
+// evaluated on LIVE state (event gid used only when the tab is unreadable AND attached):
+//   attached | live ours | live==settled | action
+//   y        | y         | any           | stay, sync ownership
+//   y        | n         | yes           | IGNORE (our own detach echo; explicit attach stays)
+//   y        | n         | no            | DETACH (real drag-out — no time window)
+//   n        | y         | yes           | IGNORE (our own attach echo; explicit detach stands)
+//   n        | y         | no            | ATTACH (real drag-in)
+//   n        | n         | any           | noop
 async function hapiGroupMembership(tabId, newGroupId) {
-  const st = await resolveStatus();
-  const attached = (st && st.attached) || [];
-  const isAttached = attached.some((a) => a.tabId === tabId);
-  let ourGids = {};
-  try { const r = await chrome.storage.local.get(["hapi"]); ourGids = ((r.hapi || {}).ourGroups) || {}; } catch (_) {}
-  let inOurGroup = typeof newGroupId === "number" && newGroupId !== -1 && !!ourGids[newGroupId];
-  // v0.9.14: if tracking was lost, re-adopt a live group that still looks like ours so the
-  // drag works immediately instead of waiting for an SW restart (title+blue = ours).
-  // v0.9.47: in isolated mode ALSO adopt per-agent groups by title match (any color) —
-  // dragging into "Opencode" must attach+own, not wait for a restart.
-  if (!inOurGroup && typeof newGroupId === "number" && newGroupId !== -1) {
-    const tg = hapiTabGroups();
-    if (tg) {
-      try {
-        const g = await tg.get(newGroupId);
-        const title = String((g && g.title) || "").trim();
-        let adopt = (title === HAPI_GROUP_TITLE || title === (await hapiGroupLabel())) && String((g && g.color) || "") === "blue";
-        if (!adopt && (await hapiTabMode()) === "isolated") {
-          for (const a of sw.agents) { if (title === await agentLabelFor(a)) { adopt = true; break; } }
-        }
-        if (adopt) {
-          await recordOurGroup(newGroupId);
-          ourGids[newGroupId] = true;
-          inOurGroup = true;
-          swLog("group: re-adopted gid " + newGroupId + " on drag");
-        }
-      } catch (_) {}
-    }
-  }
-  if (!isAttached && inOurGroup) {
-    let tab; try { tab = await chrome.tabs.get(tabId); } catch (_) { return; }   // closed mid-drag
+  const tid = Number(tabId);
+  const live = await liveGid(tid);
+  const isAttached = !!sw.attached[tid];   // SW registry is authoritative in BOTH modes (v0.9.106 O5c)
+  if (!isAttached && live === null) return;   // never grant consent on an unreadable tab
+  const inOurs = await isOurGid(live === null ? newGroupId : live);   // unreadable+attached: classify by event gid (fail closed)
+  const unchanged = live !== null && tabSettledGid.get(tid) === live;
+  if (!isAttached && inOurs) {
+    if (unchanged) return;                    // echo of our own detach — the human said no, and no
+    let tab; try { tab = await chrome.tabs.get(tid); } catch (_) { return; }   // closed mid-drag
     if (!tab.url || !/^https?:/i.test(tab.url)) { swLog("drag-attach skipped (non-http): " + tab.url); return; }
     const origin = new URL(tab.url).origin;
     // v0.9.55: no host-permission check/toast — CDP needs only the `debugger` permission (Chrome docs),
     // so a dragged tab is drivable immediately with zero grants.
     const meta = { title: tab.title, url: tab.url, origin };
-    await resolveAttach(tabId, meta);
-    swLog("drag-attach tab " + tabId + " (" + origin + ")");
-  } else if (isAttached && !inOurGroup) {
-    await resolveDetach(tabId);
-    swLog("drag-detach tab " + tabId + " (left the Hermes group)");
-  } else if (isAttached && inOurGroup) {
+    await resolveAttach(tid, meta);
+    swLog("drag-attach tab " + tid + " (" + origin + ")");
+  } else if (isAttached && !inOurs) {
+    if (unchanged) return;                    // echo of our own attach — never a revoke
+    await resolveDetach(tid);
+    swLog("drag-detach tab " + tid + " (left the Hermes group)");
+  } else if (isAttached && inOurs) {
     // v0.9.47: attached tab moved BETWEEN agent groups → ownership follows membership.
     // Send only on actual change so event logs stay clean.
-    const owner = await tabOwnerAgent(tabId);
-    if ((swTabOwners[tabId] || "") !== owner) {
-      swTabOwners[tabId] = owner;
-      try { swSend({ t: "tab_agent", tabId: Number(tabId), agent: owner }); } catch (_) {}
-      swLog("group: tab " + tabId + " ownership → " + (owner || "(unowned)"));
+    const owner = await tabOwnerAgent(tid);
+    if ((swTabOwners[tid] || "") !== owner) {
+      swTabOwners[tid] = owner;
+      try { swSend({ t: "tab_agent", tabId: tid, agent: owner }); } catch (_) {}
+      swLog("group: tab " + tid + " ownership → " + (owner || "(unowned)"));
     }
   }
+  // D3: the baseline is NOT updated from an EVENT read — a throttled/stale event carries
+  // an old gid and would poison tabSettledGid (a later own-echo then looks like a user
+  // drag). Only completed transactions (settleGid in txn bodies + the drag actions below)
+  // know where we actually left the tab.
+  if ((isAttached && inOurs) || (!isAttached && !inOurs)) return;   // noop branches: nothing changed, nothing to settle
+  settleGid(tid).catch(() => {});   // OUR action just ran (drag-attach / drag-detach): settle on the LIVE result
 }
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.groupId !== undefined) {
-    try { await hapiGroupMembership(tabId, changeInfo.groupId); } catch (_) {}
+    // D3: classification is a membership mutation — serialized behind any in-flight
+    // explicit attach/detach for the same tab (that IS the churn-race fix at event level).
+    tabTxn(tabId, () => hapiGroupMembership(tabId, changeInfo.groupId)).catch(() => {});
   }
   if (!(changeInfo.title || changeInfo.url)) return;
-  try {
+  tabTxn(tabId, async () => {
+    if (!sw.attached[Number(tabId)]) return;   // D3c: mirror only ever touches tabs the SW currently has attached
     const st = await resolveStatus();
     if (!(st.attached || []).some((a) => a.tabId === tabId)) return;
     const tab = await chrome.tabs.get(tabId);
+    // D3c (resurrect guard): re-check attachment AFTER the awaits — a detach that completed
+    // during the mirror's own reads must not be undone by this stale mirror pass.
+    if (!sw.attached[Number(tabId)]) return;
     const meta = { title: tab.title, url: tab.url, origin: new URL(tab.url).origin };
     await resolveAttach(tabId, meta);
-  } catch (_) {}
+  }).catch(() => {});
 });
 
 // Phase 4 slice E v2 (v0.9.26): completion BADGE on the toolbar icon — the user's call after his Chrome build
@@ -4237,24 +4416,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case "attachTab": {
           // v0.9.49: popup may send {tabId, agent} (explicit attach-as pick); legacy numeric arg still works.
           const aArg = msg.args && typeof msg.args === "object" ? msg.args : { tabId: msg.args };
-          const tab = await chrome.tabs.get(aArg.tabId);
-          if (!tab.url || !/^https?:/i.test(tab.url)) throw new Error("cannot attach to non-http(s) tab: " + tab.url);
-          const meta = { title: tab.title, url: tab.url, origin: new URL(tab.url).origin };
-          // v0.9.55: no host-permission gate — chrome.debugger works on any http(s) tab with just the
-          // `debugger` permission (Chrome docs), so attach is zero-prompt end to end.
-          const targetAgent = await attachTargetAgent(aArg.agent || "");   // v0.9.49: explicit popup pick wins over picker/default
-          await resolveAttach(aArg.tabId, meta, targetAgent);
-          const gres = await hapiGroupAdd(aArg.tabId, targetAgent);   // Claude-in-Chrome parity: agent tabs live in a visible group
-          sendResponse({ ok: true, data: meta, group: gres }); break;
+          const gres = await tabTxn(aArg.tabId, async () => {   // D3: per-tab serialization (see tabTxn)
+            await ensureBoot();   // D3e: a command that WAKES the SW must not decide against a half-hydrated registry (boot's hydrate + the command can no longer interleave)
+            const tab = await chrome.tabs.get(aArg.tabId);
+            if (!tab.url || !/^https?:/i.test(tab.url)) throw new Error("cannot attach to non-http(s) tab: " + tab.url);
+            const meta = { title: tab.title, url: tab.url, origin: new URL(tab.url).origin };
+            // v0.9.55: no host-permission gate — chrome.debugger works on any http(s) tab with just the
+            // `debugger` permission (Chrome docs), so attach is zero-prompt end to end.
+            const targetAgent = await attachTargetAgent(aArg.agent || "");   // v0.9.49: explicit popup pick wins over picker/default
+            await resolveAttach(aArg.tabId, meta, targetAgent);
+            const g = await hapiGroupAdd(aArg.tabId, targetAgent);   // Claude-in-Chrome parity: agent tabs live in a visible group
+            await settleGid(aArg.tabId);   // D3: baseline = where OUR completed action left the tab
+            return { meta, g };
+          });
+          sendResponse({ ok: true, data: gres.meta, group: gres.g }); break;
         }
         case "detachTab": {
-          await resolveDetach(msg.args);
-          hapiGroupRemove(msg.args);   // leave the Hapi Agent group (only if it's ours)
+          await tabTxn(msg.args, async () => { await ensureBoot(); await resolveDetach(msg.args); await hapiGroupRemove(msg.args); await settleGid(msg.args); });   // D3: awaited + serialized per tab (D3e: boot first)
           sendResponse({ ok: true }); break;
         }
         case "detachAll": {
+          await ensureBoot();   // D3e
           const st = await resolveStatus();
-          for (const a of st.attached || []) { await resolveDetach(a.tabId); hapiGroupRemove(a.tabId); }
+          for (const a of st.attached || []) { await tabTxn(a.tabId, async () => { await resolveDetach(a.tabId); await hapiGroupRemove(a.tabId); await settleGid(a.tabId); }); }   // D3
           sendResponse({ ok: true }); break;
         }
         case "panel_open_tab": {

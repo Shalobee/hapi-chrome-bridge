@@ -6,6 +6,25 @@ highest version you see (see `INSTALL.md` inside).
 
 Versions marked with 📦 have a tarball in the releases folder.
 
+## v0.9.107 📦 — D3 closed: rapid detach→re-attach no longer un-attaches your tab
+
+The last documented open defect from the review rounds (D3, group-churn race) is fixed.
+Symptom it killed: quickly detaching and re-attaching a tab from the popup could leave the tab
+silently un-attached seconds later — a late Chrome group event misread your re-attach as a
+drag-out. Worse variants found while fixing it (same race, other directions): a late event could
+re-ATTACH a tab you had just detached (consent bug), and the title-refresh mirror could
+resurrect detached tabs on pages that change their title constantly (Slack/Gmail). Now: every
+attach/detach and its group move is ONE transaction per tab, group events wait their turn and
+re-read where the tab ACTUALLY is instead of trusting the event's snapshot, and events that echo
+our own move are ignored — with no timers or grace windows, so a real drag-out still revokes
+access instantly, even milliseconds after an attach. 'Detached' can never be adopted as ours;
+reconcile/boot-heals can't yank a fresh attach. New behavioral suite `tests_group_churn.js`
+(36 cases incl. 24 red-proven-at-base, run in BOTH sw-socket and offscreen modes); e2e gains S9
+(3× rapid churn with zero recovery retries + real drag in/out consent controls) and the two
+suite workarounds that used to mask D3 are DELETED so it can never hide again. Fix designed by
+two independent model plans (Claude + Antigravity), cross-verified against code, merged.
+Extension-only — one ↻ reload; no bridge restart.
+
 ## v0.9.106 📦 — dual-model review batch: cancel correctness, offscreen integrity, bridge hardening
 
 Second adversarial review round (Claude + Antigravity, scoped to the 104/105 delta) → 14 unique

@@ -38,6 +38,9 @@ Scenarios (v0.9.97-103 + v0.9.104 security batch, live-only ground):
       emoji + newlines land verbatim (code-point chars count); --speed means SPEED
       (2 faster, 0.5 slower, 0 fastest — the fixed inversion); form_fill metadata
       fast:true/false reported honestly in both directions
+  S9  group-churn pin (D3 fix): rapid detach->re-attach x3 ends attached and stays
+      attached seconds later (no late-echo drag-detach); a REAL drag-out to a user
+      'Work' group still detaches; a REAL drag-in into our agent group attaches
 
 LIVE PRODUCTION DEFECTS PINNED (found by this suite; NOT fixed here — suite-only card):
   D1  cdpKeySeq's v0.9.103 printability check tests only the FIRST code point of the
@@ -76,15 +79,16 @@ the human with a FOREIGN CDP session on the PAGE target (Input.dispatchMouseEven
 trusted user input, exactly the DevTools/Playwright path). The takeover direction
 (CLI click landing on the pill while the tab is ACTIVE) is the S1-covered path.
 
-D3 — group-churn race on rapid detach -> re-attach (observed live on headless
-    Chromium 156 during the suite's D2 workaround): the re-attach creates a fresh
-    agent tab group (tabGroups.update rejected here: "updateProperties: Unexpected"),
-    and a late groupId change event then classifies the tab as outside the agent
-    group -> "drag-detach (left the Hermes group)" -> the tab is detached seconds
-    after attach. User-visible shape: a quick detach+re-attach from the popup can
-    silently un-attach the tab again. The suite recovers (re-attach retry in
-    unpause_hard/ensure_paused; production should re-validate membership on the
-    late event instead of trusting the transient groupId.
+D3 — FIXED (v0.9.107; pinned by S9 below): group-churn race on rapid detach
+    -> re-attach (was observed live on headless Chromium 156 during the
+    suite's D2 workaround). The membership classifier now re-reads the LIVE
+    chrome.tabs.get().groupId and compares against the settled baseline
+    (tabSettledGid) set by our own completed actions — a late groupId echo
+    can no longer drag-detach a freshly re-attached tab — and every
+    membership mutation is serialized per tab (tabTxn). The suite's
+    re-attach-retry workarounds in unpause_hard/ensure_paused are DELETED;
+    S9 churns detach->re-attach x3 and pins the tab still attached seconds
+    later, plus drag-out/drag-in positive controls.
 
 D4 — v0.9.103 gate-replay guard makes APPROVED navigate cards unexecutable:
     gateResolve() replay (background.js ~276) refuses when the tab's CURRENT origin
@@ -642,32 +646,23 @@ class Suite:
 
     def unpause_hard(self) -> bool:
         """The only un-pause path that while D2 lives: detachRegistry clears
-        swPaused + hapiPaused; re-attach makes the tab drivable again.
-        Robust to the group-churn race (D3: a late groupId event can drag-detach
-        the tab right after re-attach): re-attach once more if that happens."""
+        swPaused + hapiPaused; re-attach makes the tab drivable again."""
         r1 = self.a.sw.detach_tab(self.tab_a)
         r2 = self.a.sw.attach_tab(self.tab_a)
-        if not poll_until(lambda: any(t.get("tabId") == self.tab_a
-                                      for t in (self.h.status().get("tabs") or [])), 6, 0.5):
-            self.a.sw.attach_tab(self.tab_a)   # churn re-attach (popup-equivalent consent)
+        poll_until(lambda: any(t.get("tabId") == self.tab_a
+                               for t in (self.h.status().get("tabs") or [])), 6, 0.5)
         return bool(r1 and r1.get("ok") and r2 and r2.get("ok")
                     and self.tab_a in [t.get("tabId") for t in (self.h.status().get("tabs") or [])])
 
     def ensure_paused(self, t: str) -> bool:
         """Take over via the AGENT-covered direction: an op arms the pill, then a
         CLI click on the active tab lands on it (S1's proven path). Surfaces the
-        op error and retries once through a re-attach if group churn detached us."""
+        op error."""
         if self.tab_a in (self.h.status().get("paused_tabs") or []):
             return True
-        last_err = ""
-        for attempt in (0, 1):
-            ok, out, err = self.h.cli("type_in", "--tab", t, "--selector", "#f1",
-                                      "--text", "x", "--fast", "--no-clear", "--no-cursor")
-            last_err = err or out
-            if not ok and "not attached" in last_err:
-                self.a.sw.attach_tab(self.tab_a)   # D3 churn recovery
-                continue
-            break
+        ok, out, err = self.h.cli("type_in", "--tab", t, "--selector", "#f1",
+                                  "--text", "x", "--fast", "--no-clear", "--no-cursor")
+        last_err = err or out
         time.sleep(0.4)
         okc, _, erre = self.h.cli("click", "--tab", t, "--selector", PILL_SEL, "--no-cursor")
         if poll_until(lambda: self.tab_a in (self.h.status().get("paused_tabs") or []), 8, 0.3):
@@ -1561,6 +1556,68 @@ class Suite:
         check("form_fill default path honestly reports fast:false (real keys)",
               ok and (ff2.get("fields") or [{}])[0].get("fast") is False, json.dumps(ff2)[:250])
 
+    # ---------- S9 ----------
+    def s9(self):
+        print("\n== S9: group-churn race — rapid detach/re-attach stays attached (D3 fix pin) ==")
+        h, sw = self.h, self.a.sw
+
+        def attached():
+            return self.tab_a in [x.get("tabId") for x in (h.status().get("tabs") or [])]
+
+        if not attached():
+            sw.attach_tab(self.tab_a)
+        check("S9 baseline attached", poll_until(attached, 4, 0.5))
+        log0 = h.sw_log(sw)
+        # Rapid popup-tempo churn: three detach->attach cycles with no waits
+        # between (the live repro window). SwDriver calls the resolveAttach/
+        # hapiGroupAdd/Remove bodies verbatim — the guards live inside them.
+        for _ in range(3):
+            sw.detach_tab(self.tab_a)
+            r = sw.attach_tab(self.tab_a)
+            if not (r and r.get("ok")):
+                check("S9 churn attach answered ok", False, str(r)[:150])
+                break
+        check("S9 churn x3 ends attached", poll_until(attached, 4, 0.5))
+        # The original live symptom: the tab un-attached itself seconds after the
+        # re-attach (a late groupId echo misread as a drag). The classifier now
+        # re-reads LIVE state against the settled baseline — no time windows.
+        time.sleep(4.0)
+        check("S9 still attached 4s after churn (late echo state-classified)", attached())
+        tail = h.sw_log(sw)[len(log0):]
+        check("S9 no drag-detach classification during the churn window",
+              "drag-detach" not in tail, tail[-200:])
+        # Positive control 1: a REAL drag-out still detaches (the fix adds no
+        # grace window). Move the tab into a fresh user group ("Work").
+        sw.eval("(async()=>{const g=await chrome.tabs.group({tabIds:[%d]});"
+                "try{await chrome.tabGroups.update(g,{title:'Work',color:'grey'});}"
+                "catch(_){}return g;})()" % self.tab_a)
+        check("S9 real drag-out into user group detaches",
+              poll_until(lambda: not attached(), 6, 0.5))
+        # Positive control 2: a REAL drag-in attaches. The drag-out control above
+        # leaves the agent group EMPTY and Chrome auto-deletes empty groups (the
+        # tracked gid is then dead — "No group with id"), so anchor a live agent
+        # group with a second, helper attached tab before moving tab A into it.
+        cdp_new_tab(CDP_A, ORIGIN_A + "/p2")
+        time.sleep(1.0)
+        tabs_x = sw.eval("(async()=>{const t=await chrome.tabs.query({});"
+                         "return t.filter(x=>/^http/.test(x.url)).map(x=>x.id);})()")
+        tab_x = next((i for i in (tabs_x or []) if i != self.tab_a), None)
+        check("S9 helper page tab opened", tab_x is not None, str(tabs_x)[:120])
+        if tab_x is not None:
+            att = sw.attach_tab(tab_x)
+            gid = sw.eval("(async()=>{const t=await chrome.tabs.get(%d);"
+                          "return t.groupId;})()" % tab_x)
+            check("S9 helper attach anchors a live agent group",
+                  bool(att and att.get("ok")) and isinstance(gid, int) and gid != -1,
+                  str(gid)[:80])
+            if isinstance(gid, int) and gid != -1:
+                sw.eval("(async()=>{await chrome.tabs.group({groupId:%d,tabIds:[%d]});"
+                        "return 1;})()" % (gid, self.tab_a))
+                check("S9 real drag-in into our agent group attaches",
+                      poll_until(attached, 6, 0.5))
+            sw.eval("(async()=>{try{await resolveDetach(%d);await hapiGroupRemove(%d);"
+                    "await chrome.tabs.remove(%d);}catch(_){}return 1;})()" % (tab_x, tab_x, tab_x))
+
     def teardown(self):
         for b in (self.a, self.b):
             if b:
@@ -1603,7 +1660,7 @@ def main() -> int:
     try:
         suite.boot()
         for name, fn in (("S0", suite.s0), ("S1", suite.s1), ("S2", suite.s2), ("S3", suite.s3), ("S4", suite.s4),
-                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8)):
+                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9)):
             if suite.want(name) and not FAILS:
                 fn()
             elif FAILS and suite.want(name):
