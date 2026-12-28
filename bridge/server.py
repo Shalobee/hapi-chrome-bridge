@@ -1696,7 +1696,10 @@ class Bridge:
                 # lands in bridge-events.log so hangs surface on the Pi instead of
                 # only as a hapi_cli timeout.
                 self._ev("op", tabId=msg.get("tabId"), op=msg.get("op"), ok=bool(msg.get("ok")),
-                         error=(str(msg["error"])[:200] if msg.get("error") else None))
+                         error=(str(msg["error"])[:200] if msg.get("error") else None),
+                         # v0.9.111 R3: SW-side visual decisions (booleans only; absent for
+                         # read-only ops). Makes "why no cursor?" a one-grep question.
+                         **{k: msg[k] for k in ("cursor", "fast", "typed_via") if k in msg})
             elif t == "op_cancel_ack":
                 # v0.9.104 long-typing fix: the SW acknowledged an op_cancel — the
                 # typing loop stops at the next key/field boundary and the op's

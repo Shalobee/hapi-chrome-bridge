@@ -184,13 +184,19 @@ def main():
           f"{r.get('status')} cnt={cnt} {str(r.get('error'))[:50]}")
 
     # 11. P12 (v0.9.70): upload_file — CDP DOM.setFileInputFiles on a real <input type=file>.
-    # The page is served from a scratch dir under the Windows mount (a CIFS share of
-    # C:\Users\the user) over the LAN, so Windows Chrome can both LOAD the page
-    # (http://BRIDGE-HOST:<port>/) and READ the file at its C:\Users\the user\... path.
+    # The page is served from a scratch dir on a share the BROWSER machine can also read
+    # natively, over a LAN interface both machines can reach — so the remote Chrome can
+    # LOAD the page (http://<LAN_IP>:<port>/) and READ the file at its own local path.
     # Pre-fix this probe FAILS with "unknown op: upload_file" (the op fell through to
     # the in-page makeCommand switch).
-    LAN_IP = "BRIDGE-HOST"
-    scratch = os.path.join("/mnt/windows", "AIprojects", "Hermes", f"hapi_p12_{ts}")
+    # Operator-specific surface (a LAN interface + an SMB mount readable by the browser
+    # machine). Set HAPI_LAN_IP + HAPI_SMB_SHARE to run this section; skipped otherwise.
+    LAN_IP = os.environ.get("HAPI_LAN_IP", "")
+    SHARE = os.environ.get("HAPI_SMB_SHARE", "")
+    if not LAN_IP or not SHARE:
+        print("  skip 11 (upload_file LAN probe): set HAPI_LAN_IP + HAPI_SMB_SHARE to run")
+        return
+    scratch = os.path.join(SHARE, f"hapi_p12_{ts}")
     os.makedirs(scratch, exist_ok=True)
     with open(os.path.join(scratch, "upload_test.html"), "w") as f:
         f.write('<!doctype html><html><head><title>hapi p12</title></head>'
@@ -220,7 +226,7 @@ def main():
         # upload: run raw so a failure's stderr (e.g. "unknown op: upload_file"
         # pre-fix) lands in the probe detail instead of being swallowed as {}.
         up_p = subprocess.run(CLI + ["upload", "--tab", str(p12_tab), "--selector", "input[type=file]",
-                                     "--file", f"/tmp\\hapi_p12_{ts}\\scratch.txt"],
+                                     "--file", f"<WORKSPACE_DIR>"],
                               capture_output=True, text=True, timeout=60)
         out = (up_p.stdout or "").strip()
         try:

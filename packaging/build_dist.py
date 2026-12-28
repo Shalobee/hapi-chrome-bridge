@@ -25,6 +25,10 @@ FILES = [
     "bridge/hapi_mcp.py", "tests_hapi_mcp.py",
     "bridge/hapi_batch.py", "tests_batch.py",    "tests_stale_tabs.py",
     "tests_multi_ext.py",
+    # inventory sweep 2026-12-28: suites that accumulated but silently never shipped (the known pitfall)
+    "tests_badge.js", "tests_catalog_guard.py", "tests_cdp_deadline.js",
+    "tests_cursorctl.js", "tests_live_smoke.py", "tests_multicli.py", "tests_options_keepalive.js",
+    "tests_panel_picker.js", "tests_reconcile.js", "tests_swheal.js", "tests_wrap.js",
     "tests_pairing.py",
     "tests_m0_inflight.py",
     "tests_m1_records.py",
@@ -56,7 +60,7 @@ for y in ("bridge/backends/hermes.yaml", "bridge/backends/opencode.yaml"):
     p = DIST / y
     t = p.read_text()
     t = t.replace('INFERNIX-HOST', 'YOUR-LM-STUDIO-IP')
-    t = t.replace('BRIDGE-HOST', 'YOUR-LM-STUDIO-IP-2')
+    t = t.replace('YOUR-LM-STUDIO-IP-2', 'YOUR-LM-STUDIO-IP-2')
     t = t.replace('"LM Studio (.102)"', '"LM Studio (box 1)"')
     t = t.replace('"LM Studio 2 (MacBook)"', '"LM Studio (box 2)"')
     p.write_text(t)

@@ -13,14 +13,15 @@ const path = require("path");
 // jsdom is a dev-only dep (not in package.json — there is none): try a local install first,
 // then the known scratch location. If neither exists, skip cleanly (exit 0) so the plain-node
 // suite stays green on machines without it.
+// jsdom is optional: bare require first, then $PICKER_JSDOM (a dir containing node_modules/jsdom).
 let JSDOM;
-try { ({ JSDOM } = require("jsdom")); }
-catch (_) {
-  try { ({ JSDOM } = require("<HOME>/.hermes/cache/scratch/picker-harness/node_modules/jsdom")); }
-  catch (__) {
-    console.log("SKIP tests_panel_picker — jsdom not installed (node -e 'npm i --prefix <dir> jsdom' or use the scratch harness)");
-    process.exit(0);
-  }
+try { ({ JSDOM } = require("jsdom")); } catch (e) {}
+if (!JSDOM && process.env.PICKER_JSDOM) {
+  try { ({ JSDOM } = require(require("path").join(process.env.PICKER_JSDOM, "node_modules/jsdom"))); } catch (e) {}
+}
+if (!JSDOM) {
+  console.log("SKIP tests_panel_picker — jsdom not installed (npm i jsdom, or set PICKER_JSDOM to a dir with node_modules/jsdom)");
+  process.exit(0);
 }
 
 const EXT = process.env.HAPI_EXT_DIR || path.join(__dirname, "extension");

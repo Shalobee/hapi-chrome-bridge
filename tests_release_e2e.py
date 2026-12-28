@@ -1557,6 +1557,42 @@ class Suite:
               ok and (ff2.get("fields") or [{}])[0].get("fast") is False, json.dumps(ff2)[:250])
 
     # ---------- S9 ----------
+
+    def s10(self):
+        print("\n== S10: MCP-door click WITHOUT show_cursor still animates the cursor (v0.9.111 R1) ==")
+        import asyncio, websockets
+        h, sw = self.h, self.a.sw
+
+        def attached():
+            return self.tab_a in [x.get("tabId") for x in (h.status().get("tabs") or [])]
+        if not attached():
+            sw.attach_tab(self.tab_a)
+        check("S10 baseline attached", poll_until(attached, 4, 0.5))
+
+        # The MCP door sends click frames with NO show_cursor key at all (its schema never
+        # carried the flag); the CLI fills show_cursor:true, so ONLY a raw frame reproduces
+        # the field report. Pre-fix the truthy gate skipped the overlay: __hapi_cursor never
+        # appeared for MCP-driven agents — the exact "I see no cursor at all" symptom.
+        async def raw_click() -> dict:
+            async with websockets.connect(BRIDGE_URL, open_timeout=5) as ws:
+                await ws.send(json.dumps({"t": "hello", "token": self.bridge.token,
+                                          "name": "e2e-s10", "version": "test", "role": "cli"}))
+                w = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if w.get("t") == "error":
+                    return {"ok": False, "err": str(w)[:120]}
+                await ws.send(json.dumps({"t": "run", "id": "s10-1", "tabId": self.tab_a,
+                                          "op": "click", "args": {"selector": "#topbtn"}}))
+                while True:
+                    m = json.loads(await asyncio.wait_for(ws.recv(), 20))
+                    if m.get("t") == "result" and m.get("id") == "s10-1":
+                        return {"ok": bool(m.get("ok")), "err": str(m.get("error") or "")[:150]}
+        r = asyncio.run(raw_click())
+        check("S10 flagless raw-frame click op succeeded", r["ok"], r["err"])
+        # The overlay rides DWELL+FADE (~1.85s) after the pulse, so it is still in the DOM
+        # when the op result lands. Read the page via the DevTools path — the agent's own
+        # CDP session is closed by then.
+        seen = poll_until(lambda: self.page_eval(ORIGIN_A, "!!document.getElementById('__hapi_cursor')") is True, 2, 0.1)
+        check("S10 cursor overlay appeared for the flagless (MCP-style) click", seen)
     def s9(self):
         print("\n== S9: group-churn race — rapid detach/re-attach stays attached (D3 fix pin) ==")
         h, sw = self.h, self.a.sw
@@ -1685,7 +1721,7 @@ def main() -> int:
     try:
         suite.boot()
         for name, fn in (("S0", suite.s0), ("S1", suite.s1), ("S2", suite.s2), ("S3", suite.s3), ("S4", suite.s4),
-                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9)):
+                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10)):
             if suite.want(name) and not FAILS:
                 fn()
             elif FAILS and suite.want(name):

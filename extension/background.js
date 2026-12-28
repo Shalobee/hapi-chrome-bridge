@@ -15,6 +15,7 @@ importScripts("holds.js");   // v0.9.63 T1: named CDP holds — pure, node-testa
 importScripts("cdpdeadline.js");   // v0.9.81: bounded CDP command (mid-navigation eval hang) — pure, node-testable (tests_cdp_deadline.js)
 importScripts("evalwrap.js");   // v0.9.65 A: async-eval script wrapping — pure, node-testable (tests_wrap.js)
 importScripts("gate.js");   // Phase 3 slice A: pure approval-gate decision logic (node-testable)
+importScripts("cursorctl.js");   // v0.9.111 R1: the one visual-cursor default decision (node-testable: tests_cursorctl.js)
 importScripts("reconcile.js");   // v0.9.68 A: keepalive reconciliation plans (prune/re-arm/group-move) — pure, node-testable (tests_reconcile.js)
 importScripts("badge.js");   // v1: badge resolution + per-tab needs-you state + auto-error decision — pure, node-testable (tests_badge.js)
 importScripts("swheal.js");   // v0.9.95: transport-death classification + one-shot heal + SW error-text normalizer — pure, node-testable (tests_swheal.js)
@@ -91,6 +92,7 @@ function swLog(msg) {
 // attach/detach, broadcast to the side panel as {t:"hapi_event", e}. In-memory:
 // an SW restart resets it (the panel re-pulls whatever exists on open).
 const JOURNAL_CAP = 200;
+const VISUAL_OPS = new Set(["click", "click_xy", "click_and_verify", "dom_click", "drag", "type", "type_in", "type_focused", "form_fill", "press"]);   // v0.9.111 R3: ops with a visible-identity decision worth logging
 function journalOp(entry) {
   const e = Object.assign({ ts: Date.now() }, entry);
   sw.journal.push(e);
@@ -101,7 +103,10 @@ function journalOp(entry) {
   // out/bridge-events.log — previously only an open panel could see them, and a
   // hung CDP op was invisible on the Pi until hapi_cli's timeout fired.
   // v0.9.104: bridgeSend, not swSend — offscreen-mode installs have no SW socket.
-  bridgeSend({ t: "op_event", tabId: e.tabId || null, op: e.op, ok: !!e.ok, error: e.error || null });
+  bridgeSend({ t: "op_event", tabId: e.tabId || null, op: e.op, ok: !!e.ok, error: e.error || null,
+               ...(e.cursor !== undefined ? { cursor: e.cursor } : {}),
+               ...(e.fast !== undefined ? { fast: e.fast } : {}),
+               ...(e.typed_via ? { typed_via: e.typed_via } : {}) });   // v0.9.111 R3: visual decisions land in bridge-events.log (booleans only — never op args, which hold page text/secrets)
 }
 // Resilient send: if the socket isn't OPEN (mid-reconnect / not yet up), the
 // frame is queued and flushed on the next open. Previously these were dropped
@@ -304,7 +309,9 @@ function gateResolve(id, approved, reason) {
   ridBind(p.tabId, id);
   const exec = (p.op === "open_tab") ? doOpenTab(p.args, bctx) : runInTab(p.tabId, p.op, p.args, bctx);
   const ridDone = () => { ridUnbind(p.tabId, id); ridCleanup(id); };
-  exec.then((data) => { ridDone(); clearNeedsYouOnOk((data && data.tabId) || p.tabId); journalOp({ tabId: (data && data.tabId) || p.tabId, origin: p.origin, op: p.op, ok: true }); swSend({ t: "result", id, ok: true, data }); (p.waiters || []).forEach((w) => w({ ok: true, tabId: data && data.tabId })); })
+  exec.then((data) => { ridDone(); clearNeedsYouOnOk((data && data.tabId) || p.tabId); journalOp({ tabId: (data && data.tabId) || p.tabId, origin: p.origin, op: p.op, ok: true,
+    ...(VISUAL_OPS.has(p.op) ? { cursor: cursorEnabled(p.args), fast: !!p.args.fast } : {}),   // v0.9.111 R3
+    ...(data && data.typed_via ? { typed_via: data.typed_via } : {}) }); swSend({ t: "result", id, ok: true, data }); (p.waiters || []).forEach((w) => w({ ok: true, tabId: data && data.tabId })); })
     .catch((e) => {
       ridDone();
       const err = String((e && e.message) || e);
@@ -2894,9 +2901,9 @@ async function runInTab(tabId, op, args, ctx) {
           const r = el.getBoundingClientRect();
           return { x: r.x + r.width/2, y: r.y + r.height/2 };
         })()`);
-        if (args.show_cursor) await visualCursorMove(tabId, center.x, center.y, args.cursor_speed);
+        if (cursorEnabled(args)) await visualCursorMove(tabId, center.x, center.y, args.cursor_speed);
         const s = await cdpEvalRaw(tabId, syntheticClickExpr(`document.querySelector(${JSON.stringify(args.selector)})`));
-        if (args.show_cursor) await visualCursorPulse(tabId, center.x, center.y, args.cursor_speed);
+        if (cursorEnabled(args)) await visualCursorPulse(tabId, center.x, center.y, args.cursor_speed);
         out = { clicked: s.tag, selector: args.selector, center: { x: center.x, y: center.y }, via: "synthetic" };
       } else {
         const center = await cdpEvalRaw(tabId, `(async () => {
@@ -2912,9 +2919,9 @@ async function runInTab(tabId, op, args, ctx) {
         // overlay steals the point, the result names the REAL recipient (diagnosis only;
         // the click still lands, React delegation often rescues it).
         const hitGuard = await cdpEvalRaw(tabId, hitTestGuardExpr(`document.querySelector(${JSON.stringify(args.selector)})`, center.x, center.y));
-        if (args.show_cursor) await visualCursorMove(tabId, center.x, center.y, args.cursor_speed);
+        if (cursorEnabled(args)) await visualCursorMove(tabId, center.x, center.y, args.cursor_speed);
         await cdpClickSeqFull(tabId, center.x, center.y);
-        if (args.show_cursor) await visualCursorPulse(tabId, center.x, center.y, args.cursor_speed);
+        if (cursorEnabled(args)) await visualCursorPulse(tabId, center.x, center.y, args.cursor_speed);
         out = { clicked: center.tag, selector: args.selector, center: { x: center.x, y: center.y }, via: "cdp" };
         if (hitGuard && hitGuard.covered_by) out.covered_by = hitGuard.covered_by;
       }
@@ -2939,9 +2946,9 @@ async function runInTab(tabId, op, args, ctx) {
         // kept uniform so all four verbs share the shape; diagnosis for xy stays in
         // synthetic mode's target_at_point.
         const hitGuard = await cdpEvalRaw(tabId, hitTestGuardExpr(`document.elementFromPoint(${Number(args.x)}, ${Number(args.y)})`, Number(args.x), Number(args.y)));
-        if (args.show_cursor) await visualCursorMove(tabId, args.x, args.y, args.cursor_speed);
+        if (cursorEnabled(args)) await visualCursorMove(tabId, args.x, args.y, args.cursor_speed);
         await cdpClickSeqFull(tabId, args.x, args.y);
-        if (args.show_cursor) await visualCursorPulse(tabId, args.x, args.y, args.cursor_speed);
+        if (cursorEnabled(args)) await visualCursorPulse(tabId, args.x, args.y, args.cursor_speed);
         out = { clicked_xy: { x: args.x, y: args.y }, via: "cdp" };
         if (hitGuard && hitGuard.covered_by) out.covered_by = hitGuard.covered_by;
       }
@@ -2964,7 +2971,7 @@ async function runInTab(tabId, op, args, ctx) {
     if (!(args.to_selector || args.to_xy)) throw new Error("drag needs --to <selector> or --to-xy x,y");
     const stepDelay = Math.max(0, Math.min(Number(args.step_delay) || 60, 400));
     const holdMs = Math.max(0, Math.min(Number(args.hold_ms) || 300, 2000));
-    const showCursor = args.show_cursor !== false;
+    const showCursor = cursorEnabled(args);
     const cspeed = args.cursor_speed || 1.0;
     return await cdp(tabId, async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -3055,9 +3062,9 @@ async function runInTab(tabId, op, args, ctx) {
       })()`);
       // v0.9.98 F2a/F2b: SeqFull + covered_by guard (same contract as click).
       const hitGuard = await cdpEvalRaw(tabId, hitTestGuardExpr(`document.querySelector(${JSON.stringify(sel)})`, c.x, c.y));
-      if (args.show_cursor) await visualCursorMove(tabId, c.x, c.y, args.cursor_speed);
+      if (cursorEnabled(args)) await visualCursorMove(tabId, c.x, c.y, args.cursor_speed);
       await cdpClickSeqFull(tabId, c.x, c.y);
-      if (args.show_cursor) await visualCursorPulse(tabId, c.x, c.y, args.cursor_speed);
+      if (cursorEnabled(args)) await visualCursorPulse(tabId, c.x, c.y, args.cursor_speed);
       // give the page a beat to react (navigation / focus change)
       const waitMs = args.wait_ms ? Math.min(args.wait_ms, 3000) : 250;
       await new Promise((r) => setTimeout(r, waitMs));
@@ -3157,7 +3164,7 @@ async function runInTab(tabId, op, args, ctx) {
     return await cdp(tabId, async () => {   // v0.9.106 C6: noReplay below — a heal must not re-run the char loop
       // Visual cursor ON by default (missing = animate; only explicit false disables):
       // glide to the field as its focus click lands, pulse once focus is verified.
-      const showCursor = args.show_cursor !== false;
+      const showCursor = cursorEnabled(args);
       let cx, cy;
       const fs = await cdpFocusVerified(tabId, sel, {
         focusWindow: !!args.focus_window,
@@ -3251,7 +3258,7 @@ async function runInTab(tabId, op, args, ctx) {
           if (hitGuard && hitGuard.covered_by) coveredBy = hitGuard.covered_by;
         }
         // Visual cursor ON by default per field (missing = animate; only explicit false disables).
-        const showCursor = args.show_cursor !== false;
+        const showCursor = cursorEnabled(args);
         let cx, cy;
         const fs = await cdpFocusVerified(tabId, f.selector, {
           focusWindow: !!args.focus_window,
@@ -3337,7 +3344,7 @@ async function runInTab(tabId, op, args, ctx) {
     // an active attach anyway. Visual cursor ON by default (missing = animate; only
     // explicit show_cursor:false disables).
     return await cdp(tabId, async () => {
-      const showCursor = args.show_cursor !== false;
+      const showCursor = cursorEnabled(args);
       let cdpOk = false;
       let domCoveredBy = null;   // v0.9.98 F2b: covered_by diagnosis from the trusted attempt
       try {

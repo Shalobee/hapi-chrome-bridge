@@ -277,7 +277,7 @@ TOOL_SPECS = {
                        _tab_req({}), _b_title_url),
     "hapi_html": ("outerHTML of a selector (for structure/attrs get_text can't show).",
                   _tab_req({"selector": {"type": "string"}, "max": {"type": "integer"}}, ("selector",)), _b_html),
-    "hapi_dom_click": ("Untrusted in-page .click() — no CDP, no cursor. Last resort when trusted input is wedged, or for plain-div buttons.",
+    "hapi_dom_click": ("Click by text/label/selector: trusted CDP click at the element center first (visual cursor by default), in-page .click() as fallback. Use for plain-div buttons or when trusted input is wedged.",
                        _tab_req({"selector": {"type": "string"}, "label": {"type": "string", "description": "aria-label match if no selector"}, "text": {"type": "string", "description": "match by trimmed innerText (deepest wins)"}, **_CURSOR}), _b_dom_click),
     "hapi_click_and_verify": ("Click + read back activeElement and URL in ONE round-trip. Preferred over click+get_text for verifying a click landed.",
                               _tab_req({"selector": {"type": "string"}, "wait_ms": {"type": "integer"}, "probe": {"type": "string", "description": "truthy JS; if falsy auto-retries synthetic and reports which path worked (via)"}, **_CURSOR}, ("selector",)), _b_click_verify),

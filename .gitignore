@@ -17,13 +17,18 @@ out/
 .gemini/
 D3_PLAN.md
 UNGROUP_PLAN.md
+PANEL_STUCK_PLAN.md
+VISUAL_PLAN.md
+.hapi_gateway_sids.json
+.hapi_tasks.json
 
-# runtime pairing records — never publish
-.hapi_clients.json
-
-# internal dev-process docs — never publish
+# public-import exclusions (personal/ops content must never be staged)
 BRIEFING_*.md
 REVIEW_*.md
-ARCH_agy_v1.md
-ARCH_claude_v1.md
+ARCH_agy*
+ARCH_claude*
 .hermes/
+.gemini/
+HANDOFF.md
+hf_reauth.py
+*_PLAN.md
