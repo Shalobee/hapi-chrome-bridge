@@ -1,8 +1,32 @@
 # Hapi Chrome Bridge
 
+![License: MIT](https://img.shields.io/badge/license-MIT-blue) ![Chrome MV3](https://img.shields.io/badge/Chrome-MV3-yellowgreen) ![Python](https://img.shields.io/badge/Python-3.10%2B-green) ![Host permissions](https://img.shields.io/badge/host%20permissions-none-brightgreen)
+
 A fully self-written MV3 Chrome extension + local Python bridge so an AI agent can drive **tabs you explicitly attach** in your real, signed-in browser — with a two-way chat panel, multi-agent routing, per-agent tab isolation, and an approval gate. No third-party code, no host permissions of any kind, no minified worker, no data declarations beyond what the feature requires.
 
 Input is delivered via `chrome.debugger` (CDP) — the same mechanism Claude in Chrome uses — so clicks/keys are **genuinely trusted** (`isTrusted: true`) and React/CSP-strict apps (Canva, YouTube Studio, most consoles) actually accept them. `eval` runs via CDP `Runtime.evaluate`, which is CSP-proof.
+
+## See it in action
+
+| The side panel **mid-turn** — every tool call streams live with timings | The **approval gate** — every state-changing op waits for your click |
+|---|---|
+| ![mid-turn](assets/readme/panel-working.png) | ![approval card](assets/readme/panel-gate.png) |
+| ![completed turn](assets/readme/panel-chat.png) | ![attach popup](assets/readme/popup-attach.png) |
+
+*Captured on Linux/Chromium with the real extension driving a local demo page (scripted agent replies, sample data — no real accounts involved). The middle-right card is the whole philosophy: the agent found the button, and **you** decide whether it gets clicked.*
+
+## Quickstart
+
+```bash
+# 1) bridge host — any Linux box (a Raspberry Pi is plenty)
+git clone https://github.com/Shalobee/hapi-chrome-bridge && cd hapi-chrome-bridge
+scripts/install_bridge.sh          # checks deps, installs the service, mints a token, prints next steps
+
+# 2) browser machine — chrome://extensions → Developer mode → "Load unpacked" → the extension/ dir
+#    then the extension's Options page: bridge ws:// URL + the token the installer printed
+```
+
+That's it: open the popup, attach a tab, and message your agent from the side panel.
 
 ## Download
 
