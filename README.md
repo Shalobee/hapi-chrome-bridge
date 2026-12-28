@@ -4,6 +4,13 @@ A fully self-written MV3 Chrome extension + local Python bridge so an AI agent c
 
 Input is delivered via `chrome.debugger` (CDP) — the same mechanism Claude in Chrome uses — so clicks/keys are **genuinely trusted** (`isTrusted: true`) and React/CSP-strict apps (Canva, YouTube Studio, most consoles) actually accept them. `eval` runs via CDP `Runtime.evaluate`, which is CSP-proof.
 
+## Download
+
+- **Latest release (recommended):** grab `hapi-chrome-bridge-v<version>.tar.gz` from [Releases](../../releases) — it is the exact audited bundle (extension + bridge + installer + full test suites) with a published sha256.
+- **Or clone:** `git clone https://github.com/Shalobee/hapi-chrome-bridge.git` — same tracked files; the tarball additionally carries a CHANGELOG copy and is what the changelog's box marker (a package icon) refers to.
+
+Then follow [INSTALL.md](INSTALL.md) (5 minutes: bridge host = any Linux box, browser machine = Chrome), or hand `docs/AI_INSTALL_PROMPT.md` to your coding agent and let it install both sides.
+
 ## What it does
 
 - **Attach/detach tabs** from the popup or side panel — the agent can drive *only* attached tabs (per-tab consent; detach = undrivable immediately).
