@@ -239,7 +239,7 @@ async function gateIntercept(msg, originOverride) {
     origin = ng.origin;   // the GATE decision is on where we are GOING
   }
   if (!shouldGate(msg.op, origin, await gateCfg())) return false;
-  const entry = { id: msg.id, op: msg.op, args: msg.args || {}, tabId: Number(msg.tabId), origin, tabOrigin: (((sw.attached[String(msg.tabId)] || {}).origin) || null), ts: Date.now(), owner: String(msg.owner || ""), bannerOn: msg.banner !== false };   // v0.9.98 F1: banner who/flag ride the queue entry for the approved replay; v0.9.104 D4: tabOrigin = the TAB's origin at card time (p.origin is the DECISION origin — for navigate that is the DESTINATION)
+  const entry = { id: msg.id, op: msg.op, args: msg.args || {}, tabId: Number(msg.tabId), origin, tabOrigin: (((sw.attached[String(msg.tabId)] || {}).origin) || null), ts: Date.now(), owner: String(msg.owner || ""), bannerOn: true };   // v0.9.98 F1: banner who rides the queue entry for the approved replay; v0.9.104 D4: tabOrigin = the TAB's origin at card time; v0.9.112 R4: bannerOn ALWAYS true — frame-level banner:false is a no-op (the pill shows like the blue border; only the user's options toggle gates it)
   swLog("gate: queued " + msg.op + " on " + (origin || "?") + " — awaiting approval");
   gateQueue.set(msg.id, entry);
   updateGateBadge();
@@ -920,7 +920,7 @@ function swConnect() {
           const url = String((msg.args && msg.args.url) || "");
           let oOrigin = null; try { if (/^https?:/i.test(url)) oOrigin = new URL(url).origin; } catch (_) {}
           if (await gateIntercept(msg, oOrigin)) return;   // queued — result comes later via gateResolve
-          doOpenTab(msg.args || {}, { who: String(msg.owner || ""), bannerOn: msg.banner !== false })
+          doOpenTab(msg.args || {}, { who: String(msg.owner || ""), bannerOn: true })   // v0.9.112 R4: pill always on
             .then((data) => { journalOp({ tabId: data.tabId, origin: data.origin, op: "open_tab", ok: true }); swSend({ t: "result", id: msg.id, ok: true, data }); })
             .catch((e) => { const err = String((e && e.message) || e); journalOp({ tabId: null, origin: oOrigin, op: "open_tab", ok: false, error: err }); swSend({ t: "result", id: msg.id, ok: false, error: err }); });
         })();
@@ -941,11 +941,11 @@ function swConnect() {
         if (await gateIntercept(msg)) return;   // queued — result comes later via gateResolve
         const jOrigin = (sw.attached[String(msg.tabId)] || {}).origin || null;
         ridBind(msg.tabId, msg.id);   // v0.9.104: this rid now drives the tab — typing loops check cancels against it (v0.9.106 C1: same discipline on the replay path now)
-        runInTab(msg.tabId, msg.op, msg.args || {}, { who: String(msg.owner || ""), bannerOn: msg.banner !== false, rid: String(msg.id || "") })   // v0.9.98 F1: owner already rides the run frame (server forwards verbatim) — feeds the banner; v0.9.106 C2: + rid for rid-exact cancel
-          .then((data) => { clearNeedsYouOnOk(Number(msg.tabId)); journalOp({ tabId: Number(msg.tabId), origin: jOrigin, op: msg.op, ok: true }); ridUnbind(msg.tabId, msg.id); ridCleanup(msg.id); swSend({ t: "result", id: msg.id, ok: true, data }); })
+        runInTab(msg.tabId, msg.op, msg.args || {}, { who: String(msg.owner || ""), bannerOn: true, rid: String(msg.id || "") })   // v0.9.98 F1: owner already rides the run frame (server forwards verbatim) — feeds the banner; v0.9.106 C2: + rid for rid-exact cancel; v0.9.112 R4: bannerOn ALWAYS true (frame banner:false is a no-op)
+          .then((data) => { clearNeedsYouOnOk(Number(msg.tabId)); journalOp({ tabId: Number(msg.tabId), origin: jOrigin, op: msg.op, ok: true, ...(VISUAL_OPS.has(msg.op) ? { cursor: cursorEnabled(msg.args || {}), fast: !!(msg.args || {}).fast, ...(data && data.typed_via ? { typed_via: data.typed_via } : {}) } : {}) }); ridUnbind(msg.tabId, msg.id); ridCleanup(msg.id); swSend({ t: "result", id: msg.id, ok: true, data }); })   // v0.9.112 R6: direct (gate-off) path journals the same visual-decision booleans as the gated queue path — "why no cursor?" must stay a one-grep question
           .catch((e) => {
             const err = String((e && e.message) || e);
-            journalOp({ tabId: Number(msg.tabId), origin: jOrigin, op: msg.op, ok: false, error: err });
+            journalOp({ tabId: Number(msg.tabId), origin: jOrigin, op: msg.op, ok: false, error: err, ...(VISUAL_OPS.has(msg.op) ? { cursor: cursorEnabled(msg.args || {}), fast: !!(msg.args || {}).fast } : {}) });
             maybeAutoErrorBadge(Number(msg.tabId), e);   // v1: needs_user_click errors surface here (inline path)
             ridUnbind(msg.tabId, msg.id); ridCleanup(msg.id);   // v0.9.104: cancel set never grows past the op's lifetime
             // Preserve structured error fields (needs_user_click, target_selector,
@@ -4201,9 +4201,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const rid = msg.id != null ? String(msg.id) : "";
           if (rid) ridBind(Number(msg.tabId), rid);
           try {
-            const data = await runInTab(msg.tabId, msg.op, msg.args || {}, { who: String(msg.owner || ""), bannerOn: msg.banner !== false, rid });
+            const data = await runInTab(msg.tabId, msg.op, msg.args || {}, { who: String(msg.owner || ""), bannerOn: true, rid });   // v0.9.112 R4: pill always on (offscreen exec path parity — offparity pin)
             clearNeedsYouOnOk(Number(msg.tabId));   // v1: next ok op on a needs-you tab drops the ⚡
-            journalOp({ tabId: Number(msg.tabId), origin: null, op: msg.op, ok: true });
+            journalOp({ tabId: Number(msg.tabId), origin: null, op: msg.op, ok: true, ...(VISUAL_OPS.has(msg.op) ? { cursor: cursorEnabled(msg.args || {}), fast: !!(msg.args || {}).fast, ...(data && data.typed_via ? { typed_via: data.typed_via } : {}) } : {}) });   // v0.9.112 R6: offscreen exec mirror parity
             sendResponse({ ok: true, data });
           } finally {
             if (rid) { ridUnbind(Number(msg.tabId), rid); ridCleanup(rid); }
@@ -4513,7 +4513,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // Preserve structured error fields (e.g. needs_user_click, target_selector)
       // so the CLI/agent can act on them instead of only seeing a message string.
       const resp = { ok: false, error: String((e && e.message) || e) };
-      if (msg.cmd === "exec") journalOp({ tabId: Number(msg.tabId), origin: null, op: msg.op, ok: false, error: String((e && e.message) || e) });
+      if (msg.cmd === "exec") journalOp({ tabId: Number(msg.tabId), origin: null, op: msg.op, ok: false, error: String((e && e.message) || e), ...(VISUAL_OPS.has(msg.op) ? { cursor: cursorEnabled(msg.args || {}), fast: !!(msg.args || {}).fast } : {}) });   // v0.9.112 R6: mirror parity on the error path too
       if (e && typeof e === "object") {
         for (const k of ["needs_user_click", "target_selector", "focused", "activeEl", "hasFocus", "tab_paused", "code"]) {   // v0.9.98 F1: tab_paused + code carry through (panel/offscreen exec path whitelist)
           if (k in e) resp[k] = e[k];

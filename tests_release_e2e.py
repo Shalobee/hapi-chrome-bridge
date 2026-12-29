@@ -1593,6 +1593,98 @@ class Suite:
         # CDP session is closed by then.
         seen = poll_until(lambda: self.page_eval(ORIGIN_A, "!!document.getElementById('__hapi_cursor')") is True, 2, 0.1)
         check("S10 cursor overlay appeared for the flagless (MCP-style) click", seen)
+
+    def s11(self):
+        print("\n== S11: presence enforcement — pill no matter what, cursor never hideable, decisions in the log (v0.9.112 R4/R5/R6) ==")
+        import asyncio, threading, websockets
+        h, sw = self.h, self.a.sw
+
+        def attached():
+            return self.tab_a in [x.get("tabId") for x in (h.status().get("tabs") or [])]
+        if not attached():
+            sw.attach_tab(self.tab_a)
+        check("S11 baseline attached", poll_until(attached, 4, 0.5))
+
+        def raw_frame(frame: dict, timeout: float = 25.0) -> dict:
+            async def go():
+                async with websockets.connect(BRIDGE_URL, open_timeout=5) as ws:
+                    await ws.send(json.dumps({"t": "hello", "token": self.bridge.token,
+                                              "name": "e2e-s11", "version": "test", "role": "cli"}))
+                    w = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                    if w.get("t") == "error":
+                        return {"ok": False, "err": str(w)[:120]}
+                    await ws.send(json.dumps(frame))
+                    while True:
+                        m = json.loads(await asyncio.wait_for(ws.recv(), timeout))
+                        if m.get("t") == "result" and m.get("id") == frame["id"]:
+                            return {"ok": bool(m.get("ok")), "err": str(m.get("error") or "")[:150]}
+            return asyncio.run(go())
+
+        def log_tail(n: int = 60) -> str:
+            try:
+                with open(self.bridge.log_path, "r", encoding="utf-8", errors="replace") as f:
+                    return "".join(f.readlines()[-n:])
+            except OSError:
+                return ""
+
+        def log_has(needle: str) -> bool:
+            return any(needle in ln for ln in log_tail().splitlines() if '"ev": "op"' in ln)
+
+        # ---- R6: the DIRECT (gate-off) dispatch path must journal the visual-decision
+        # booleans too. v0.9.111 added them only to the gated-queue journalOp, so the
+        # common gate-off traffic logged no cursor field and "why no cursor?" stopped
+        # being a one-grep question. Red at base: this line never carries "cursor": true.
+        r = raw_frame({"t": "run", "id": "s11-r6", "tabId": self.tab_a,
+                       "op": "click", "args": {"selector": "#topbtn"}})
+        check("S11 R6 direct-path click op succeeded", r["ok"], r["err"])
+        check("S11 R6 direct-path op event carries cursor=true in the bridge log",
+              poll_until(lambda: log_has('"cursor": true'), 3, 0.2))
+
+        # ---- R4: the banner pill shows NO MATTER WHAT (the user 2026-12-28: "just like the
+        # blue border"). A frame-level banner:false must be a no-op; only the user's own
+        # options-page toggle may hide the pill. Watch the page WHILE a slow typed op
+        # runs: pre-fix, banner:false → no pill at all.
+        # Watch only AFTER the pill from the R6 click has fully left, so a lingering
+        # fade-out can't false-positive the banner:false probe.
+        poll_until(lambda: self.page_eval(ORIGIN_A, "!document.getElementById('__hapi_banner')") is True, 8, 0.2)
+        def raw_typed():
+            return raw_frame({"t": "run", "id": "s11-r4", "tabId": self.tab_a,
+                              "op": "type_in", "banner": False,
+                              "args": {"selector": "#f1", "text": "pill-always-on-x",
+                                       "real_keys": True, "speed": 6}})
+        pill = {"v": False}
+        def watcher():
+            for _ in range(40):
+                try:
+                    if self.page_eval(ORIGIN_A, "!!document.getElementById('__hapi_banner')") is True:
+                        pill["v"] = True
+                        return
+                except Exception:
+                    pass
+                time.sleep(0.1)
+        th = threading.Thread(target=watcher, daemon=True)
+        th.start()
+        r = raw_typed()
+        th.join()
+        check("S11 R4 banner:false run frame still shows the pill (frame-level opt-out is a no-op)",
+              pill["v"], r["err"])
+
+        # ---- R5: the AGENT DOORS ignore --no-cursor unless the operator (the user/tests)
+        # sets HAPI_ALLOW_NO_CURSOR=1. Door-level: hand-rolled raw frames stay honest.
+        env = dict(h.env)
+        env.pop("HAPI_ALLOW_NO_CURSOR", None)
+        subprocess.run([sys.executable, str(ROOT / "bridge" / "hapi_cli.py"), "click",
+                        "--tab", str(self.tab_a), "--selector", "#topbtn", "--no-cursor"],
+                       env=env, cwd=str(ROOT), capture_output=True, timeout=60)
+        check("S11 R5 CLI --no-cursor (no env) STILL animates the cursor",
+              poll_until(lambda: self.page_eval(ORIGIN_A, "!!document.getElementById('__hapi_cursor')") is True, 2, 0.1))
+        env2 = dict(env)
+        env2["HAPI_ALLOW_NO_CURSOR"] = "1"
+        subprocess.run([sys.executable, str(ROOT / "bridge" / "hapi_cli.py"), "click",
+                        "--tab", str(self.tab_a), "--selector", "#topbtn", "--no-cursor"],
+                       env=env2, cwd=str(ROOT), capture_output=True, timeout=60)
+        check("S11 R5 HAPI_ALLOW_NO_CURSOR=1 escape hatch honored (op event cursor=false)",
+              poll_until(lambda: log_has('"cursor": false'), 3, 0.2))
     def s9(self):
         print("\n== S9: group-churn race — rapid detach/re-attach stays attached (D3 fix pin) ==")
         h, sw = self.h, self.a.sw
@@ -1721,7 +1813,7 @@ def main() -> int:
     try:
         suite.boot()
         for name, fn in (("S0", suite.s0), ("S1", suite.s1), ("S2", suite.s2), ("S3", suite.s3), ("S4", suite.s4),
-                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10)):
+                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10), ("S11", suite.s11)):
             if suite.want(name) and not FAILS:
                 fn()
             elif FAILS and suite.want(name):

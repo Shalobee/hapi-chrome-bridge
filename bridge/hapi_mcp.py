@@ -51,8 +51,19 @@ _CLIENT = {"type": "string", "description": (
     "Browser selector (multi-browser fleets): exact client_id, slug, label or unique "
     "id-prefix >= 4. With >= 2 browsers connected every tab op MUST name one. Addressing "
     "errors return a clients[] list — re-issue with one of those refs.")}
+# v0.9.112 R5: the presence cursor is the USER's right — this door never forwards
+# show_cursor:false unless the OPERATOR sets HAPI_ALLOW_NO_CURSOR=1 (the user's headless
+# runs + tests). Same policy as hapi_cli._cursor_flag; agents cannot hide the cursor.
+import os as _os
+_ALLOW_NO_CURSOR = _os.environ.get("HAPI_ALLOW_NO_CURSOR") == "1"
+
+
+def _cur(v):
+    return True if (v is False and not _ALLOW_NO_CURSOR) else v
+
+
 _CURSOR = {
-    "show_cursor": {"type": "boolean", "description": "Show the animated cursor (default true — visible by default)"},
+    "show_cursor": {"type": "boolean", "description": "Show the animated cursor (ALWAYS true since v0.9.112 — passing false is ignored unless the operator env HAPI_ALLOW_NO_CURSOR=1 is set)"},
     "cursor_speed": {"type": "number", "description": "Cursor animation speed multiplier (1 = normal, 2.5 = slow)"},
 }
 _XY = {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"]}
@@ -112,7 +123,7 @@ def _b_type_in(a):
     for k in ("real_keys", "clear", "focus_window", "show_cursor", "cursor_speed",
               "fast", "cadence", "speed"):   # v0.9.98 F2: fast/cadence/speed forwarded (real keys are the DEFAULT)
         if a.get(k) is not None:
-            ta[k] = a[k]
+            ta[k] = _cur(a[k]) if k == "show_cursor" else a[k]   # v0.9.112 R5
     return ("type_in", a["tab"], ta, _op_timeout("type_in", ta))
 
 
@@ -129,7 +140,7 @@ def _b_form_fill(a):
     for k in ("focus_window", "show_cursor", "cursor_speed",
               "fast", "cadence", "speed"):   # v0.9.98 F2: op-level fast + cadence for all fields
         if a.get(k) is not None:
-            ff[k] = a[k]
+            ff[k] = _cur(a[k]) if k == "show_cursor" else a[k]   # v0.9.112 R5
     return ("form_fill", a["tab"], ff, _op_timeout("form_fill", ff, base=120.0))
 
 
@@ -184,7 +195,7 @@ def _b_click_verify(a):
     ca = {"selector": a["selector"]}
     for k in ("wait_ms", "probe", "show_cursor", "cursor_speed"):
         if a.get(k) is not None:
-            ca[k] = a[k]
+            ca[k] = _cur(a[k]) if k == "show_cursor" else a[k]   # v0.9.112 R5
     return ("click_and_verify", a["tab"], ca, 45.0)
 
 

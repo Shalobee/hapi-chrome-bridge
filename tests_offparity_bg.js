@@ -75,8 +75,8 @@ ok("boot sw-socket branch re-arm reads the RESTORED map, not cfg.pausedTabs (v0.
 });
 
 // ---- exec path: banner who + --no-banner parity; journal/pause mirrors reach the bridge ----
-ok("offscreen exec path forwards owner (banner who), bannerOn (--no-banner) and rid (O2 cancel)", () => {
-  assert.ok(/runInTab\(msg\.tabId, msg\.op, msg\.args \|\| \{\}, \{ who: String\(msg\.owner \|\| ""\), bannerOn: msg\.banner !== false, rid \}\)/.test(BG), "exec dispatch carries who + bannerOn + rid");
+ok("offscreen exec path forwards owner (banner who), ALWAYS-ON banner (v0.9.112 R4) and rid (O2 cancel)", () => {
+  assert.ok(/runInTab\(msg\.tabId, msg\.op, msg\.args \|\| \{\}, \{ who: String\(msg\.owner \|\| ""\), bannerOn: true, rid \}\)/.test(BG), "exec dispatch carries who + bannerOn:true + rid");
 });
 
 ok("bridgeSend routes SW→bridge frames via the offscreen doc when HAS_OFFSCREEN", () => {

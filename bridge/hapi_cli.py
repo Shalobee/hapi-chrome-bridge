@@ -255,10 +255,22 @@ class HapiError(Exception):
 # hapi_batch.run_batch, which owns its call_fn signature) inherit it too.
 _RUN_CLIENT: str | None = None
 
-# v0.9.98 F1: --no-banner resolved by main(); rides the RUN FRAME (frame["banner"]=False),
-# never op args. Set on every main() call so a previous --no-banner never leaks (the
-# batch/panel paths simply never set it → banner default ON).
+# v0.9.98 F1: --no-banner resolved by main(); rode the RUN FRAME (frame["banner"]=False).
+# v0.9.112 R4: the frame flag is DEAD — the pill shows no matter what, like the blue group
+# border (the user 2026-12-28). The flag still parses (old scripts don't break) but only prints
+# a note; the SW treats frame-level banner:false as a no-op too, in depth.
 _BANNER_OFF: bool = False
+
+# v0.9.112 R5: the presence cursor is the USER's right. --no-cursor is IGNORED at the
+# agent doors unless the OPERATOR sets HAPI_ALLOW_NO_CURSOR=1 in the environment
+# (the user's own headless runs + the test suite). Agents cannot hide the cursor.
+_ALLOW_NO_CURSOR = os.environ.get("HAPI_ALLOW_NO_CURSOR") == "1"
+
+
+def _cursor_flag(a: dict):
+    """Single CLI-side decision: False only survives with the operator env set."""
+    v = a.get("show_cursor", True)
+    return True if (v is False and not _ALLOW_NO_CURSOR) else v
 
 
 async def _send_cancel(ws, rid: str) -> None:
@@ -371,7 +383,9 @@ async def _call(op: str, tab_id: int | None, args: dict, timeout: float = DEFAUL
         if TASK:
             frame["owner"] = TASK   # v0.9.2: per-tab checkout - bridge enforces one driver per tab; v0.9.98 F1: also feeds the banner's "<who>"
         if _BANNER_OFF:
-            frame["banner"] = False   # v0.9.98 F1: --no-banner passthrough (server forwards run frames verbatim; the SW never injects)
+            # v0.9.112 R4: --no-banner is a NO-OP — the pill always shows, like the blue
+            # group border. Nothing rides the frame; the SW ignores banner:false anyway.
+            print("note: --no-banner is ignored (v0.9.112): the work pill always shows.", file=sys.stderr)
         sel = client if client is not None else _RUN_CLIENT
         if sel:
             frame["client"] = sel   # M2b: browser selector (id / slug / label / id-prefix)
@@ -537,7 +551,7 @@ def main() -> int:
         # (rides the run FRAME as banner:false, not op args). Global off: options
         # Connection tab / chrome.storage hapi.banner = "off".
         p.add_argument("--no-banner", dest="no_banner", action="store_true",
-                       help="v0.9.98: do not show the in-page 'agent at work' banner for this call")
+                       help="DEPRECATED (v0.9.112): ignored — the in-page work pill always shows, like the blue group border")
 
     p = sub.add_parser("title_url", parents=[cp]); add_common(p)
     p = sub.add_parser("get_text", parents=[cp]); add_common(p); p.add_argument("--selector"); p.add_argument("--max", type=int, default=20000)
@@ -545,7 +559,7 @@ def main() -> int:
     p = sub.add_parser("query", parents=[cp]); add_common(p); p.add_argument("--selector", required=True)
     p = sub.add_parser("click", parents=[cp]); add_common(p); g = p.add_mutually_exclusive_group(required=True); g.add_argument("--selector"); g.add_argument("--xy", help="x,y")
     p.add_argument("--show-cursor", dest="show_cursor", action="store_const", const=True, default=True, help="(default) animate the blue cursor to the click point + pulse (~200ms)")
-    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="disable the animated cursor for this call")
+    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
     p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=1.0, help="animation duration multiplier (4 = slow-mo demo; 1 = normal)")
     p.add_argument("--synthetic", action="store_true", help="v0.9.62: untrusted JS pointer-sequence click instead of trusted CDP input (works when trusted input is wedged — Bug 1, Etsy 2026-10-28)")
     p.add_argument("--probe", default=None, help='v0.9.62: truthy JS expression evaluated after the click; verified:false or probe_error → exit 1 (e.g. "document.querySelector(\'#bulk-bar\').offsetParent !== null")')
@@ -553,7 +567,7 @@ def main() -> int:
     p.add_argument("--wait-ms", type=int, default=250, help="ms to wait before reading back (default 250)")
     p.add_argument("--probe", default=None, help='v0.9.62: truthy JS expression checked after the click; if falsy, auto-retries with a synthetic JS pointer sequence and reports which path worked (via)')
     p.add_argument("--show-cursor", dest="show_cursor", action="store_const", const=True, default=True, help="(default) animate the blue cursor to the click point + pulse")
-    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="disable the animated cursor for this call")
+    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
     p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=1.0, help="animation duration multiplier (4 = slow-mo demo)")
     p = sub.add_parser("drag", parents=[cp], help="v0.9.80: trusted CDP mouse drag — pick up --from, drop on --to, in ONE held debugger session (dnd-kit / sortable grids)")
     add_common(p)
@@ -563,7 +577,7 @@ def main() -> int:
     p.add_argument("--hold-ms", dest="hold_ms", type=int, default=300, help="ms to hold at the target before release so dnd-kit collision detection lands (default 300)")
     p.add_argument("--probe", default=None, help='truthy JS checked after the drop; verified:false or probe_error → exit 1 (e.g. "document.querySelectorAll(\'[aria-roledescription=sortable]\')[0].textContent.includes(\'8946429171\')")')
     p.add_argument("--show-cursor", dest="show_cursor", action="store_const", const=True, default=True, help="(default) animate the blue cursor along the drag")
-    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="disable the animated cursor")
+    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
     p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=1.0, help="cursor animation duration multiplier (4 = slow-mo demo)")
     p = sub.add_parser("type", parents=[cp]); add_common(p); p.add_argument("--selector", required=True); p.add_argument("--text", required=True)
     p.add_argument("--fast", action="store_true", help="v0.9.98: instant insertText (no key events/caret). DEFAULT is now real per-key events — --fast opts back out for bulk fills")
@@ -583,7 +597,7 @@ def main() -> int:
     p.add_argument("--timeout", type=float, default=None, help="client deadline (s), scaled by text length by default; on expiry the op is cancelled extension-side (see the retry contract in 'type')")
     p.add_argument("--no-clear", dest="clear", action="store_false", help="append instead of select-all+delete first")
     p.add_argument("--focus-window", dest="focus_window", action="store_true", help="STEALS OS focus: bring the tab's window to front so CDP clicks can move DOM focus (use when the window is unfocused)")
-    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", default=None, help="disable the animated cursor for this call")
+    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", default=None, help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
     p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=None, help="animation duration multiplier (4 = slow-mo)")
     p = sub.add_parser("form_fill", parents=[cp]); add_common(p); p.add_argument("--fields", required=True, help='JSON array: [{"selector":"#a","text":"x"},...] (per-field fast/clear supported; fast=true = instant insertText)')
     p.add_argument("--fast", action="store_true", help="v0.9.98: instant insertText for ALL fields (no key events/caret) — the POD bulk-fill escape; DEFAULT is real per-key events")
@@ -591,12 +605,12 @@ def main() -> int:
     p.add_argument("--cadence", type=float, default=None, help="alias of --speed")
     p.add_argument("--timeout", type=float, default=None, help="client deadline (s); default 120s scaled UP by total field text length (same cancel + retry contract as 'type')")
     p.add_argument("--focus-window", dest="focus_window", action="store_true", help="STEALS OS focus: bring the tab's window to front so CDP clicks can move DOM focus")
-    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", default=None, help="disable the animated cursor for this call")
+    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", default=None, help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
     p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=None, help="animation duration multiplier (4 = slow-mo)")
     p = sub.add_parser("dom_click", parents=[cp]); add_common(p); p.add_argument("--selector", help="CSS selector of the button")
     p.add_argument("--label", help="aria-label to match on button/[role=button] if no selector")
     p.add_argument("--text", help="match ANY element by trimmed innerText (deepest wins) — for plain-div buttons like higgsfield GENERATE")
-    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", default=None, help="disable the animated cursor for this call")
+    p.add_argument("--no-cursor", dest="show_cursor", action="store_false", default=None, help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
     p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=None, help="animation duration multiplier (4 = slow-mo)")
     p = sub.add_parser("press", parents=[cp]); add_common(p); p.add_argument("--key", required=True)
     p.add_argument("--modifiers", default="", help="comma list: alt,ctrl,shift,meta (e.g. --modifiers ctrl for Ctrl+A)")
@@ -784,7 +798,7 @@ def main() -> int:
         if op == "click" and a.get("xy"):
             x, y = (int(round(float(v))) for v in a["xy"].split(","))
             xy_args = {"x": x, "y": y,
-                       "show_cursor": a.get("show_cursor", True),   # on by default; --no-cursor sends False
+                       "show_cursor": _cursor_flag(a),   # v0.9.112 R5: on by default; --no-cursor only honored with operator env HAPI_ALLOW_NO_CURSOR=1
                        "cursor_speed": a.get("cursor_speed") or 1.0}
             if a.get("synthetic"): xy_args["synthetic"] = True      # v0.9.62: untrusted JS pointer sequence at x,y
             if a.get("probe"): xy_args["probe"] = a.get("probe")    # v0.9.62: post-click state probe
@@ -806,8 +820,7 @@ def main() -> int:
                 ff_args["cadence"] = a["cadence"]   # --cadence alias forwarded verbatim (extension reads speed; cadence kept for the wire contract)
             if a.get("focus_window"):
                 ff_args["focus_window"] = True
-            if a.get("show_cursor") is not None:
-                ff_args["show_cursor"] = a["show_cursor"]
+            ff_args["show_cursor"] = _cursor_flag(a)   # v0.9.112 R5: enforced at the door (was: only when explicitly passed)
             if a.get("cursor_speed") is not None:
                 ff_args["cursor_speed"] = a["cursor_speed"]
             payload = asyncio.run(_call("form_fill", tab_id, ff_args,
@@ -822,7 +835,7 @@ def main() -> int:
         elif op == "drag":
             # v0.9.80: build clean from/to args (xy strings → {x,y}); gesture steps are derived
             # in-page by the op, so no --steps to send. verified:false → exit 1 (handled below).
-            da = {"show_cursor": a.get("show_cursor", True), "cursor_speed": a.get("cursor_speed") or 1.0,
+            da = {"show_cursor": _cursor_flag(a), "cursor_speed": a.get("cursor_speed") or 1.0,
                   "step_delay": 60 if a.get("step_delay") is None else a["step_delay"],
                   "hold_ms": 300 if a.get("hold_ms") is None else a["hold_ms"]}
             if a.get("from"): da["from_selector"] = a["from"]
@@ -840,6 +853,8 @@ def main() -> int:
                    and v is not None
                    and not (k == "fast" and v is False)   # v0.9.98: unset --fast (store_true False) stays off the wire; extension default IS real keys
                    and not (k == "real_keys" and v is False)}   # legacy flag: only a True rides (harmless no-op)
+            if "show_cursor" in _ga:
+                _ga["show_cursor"] = _cursor_flag(_ga)   # v0.9.112 R5: type/type_in/type_focused/dom_click/press — enforced at the door too
             # Long-typing fix: typing ops get a payload-scaled deadline (see op_timeout);
             # every other op keeps the flat 45 s. --timeout overrides either.
             payload = asyncio.run(_call(op, tab_id, _ga,
