@@ -19,27 +19,27 @@ FILES = [
     "AGENTS.md",
     "docs/AI_INSTALL_PROMPT.md",
     "packaging/hapi-bridge.service", "scripts/install_bridge.sh",
-    "tests_chat_relay.py", "fake_hermes.py", "fake_claude.py", "fake_agy.py", "fake_opencode.py", "selftest.py", "tests_gate.js",
+    "tests/tests_chat_relay.py", "fake_hermes.py", "fake_claude.py", "fake_agy.py", "fake_opencode.py", "selftest.py", "tests/tests_gate.js",
     "bridge/server.py", "bridge/turns.py", "bridge/gateway_turn_runner.py",
     "bridge/opencode_turn_runner.py", "bridge/claude_turn_runner.py", "bridge/antigravity_turn_runner.py", "bridge/hermes_interrupt.py", "bridge/hapi_cli.py",
-    "bridge/hapi_mcp.py", "tests_hapi_mcp.py",
-    "bridge/hapi_batch.py", "tests_batch.py",    "tests_stale_tabs.py",
-    "tests_multi_ext.py",
+    "bridge/hapi_mcp.py", "tests/tests_hapi_mcp.py",
+    "bridge/hapi_batch.py", "tests/tests_batch.py",    "tests/tests_stale_tabs.py",
+    "tests/tests_multi_ext.py",
     # inventory sweep 2026-12-28: suites that accumulated but silently never shipped (the known pitfall)
-    "tests_badge.js", "tests_catalog_guard.py", "tests_cdp_deadline.js",
-    "tests_cursorctl.js", "tests_live_smoke.py", "tests_multicli.py", "tests_options_keepalive.js",
-    "tests_panel_picker.js", "tests_reconcile.js", "tests_swheal.js", "tests_wrap.js",
-    "tests_pairing.py",
-    "tests_m0_inflight.py",
-    "tests_m1_records.py",
-    "tests_m1_legacy_revoke.py",
-    "tests_m1_perrecord.py",
-    "tests_m2_refs.py", "tests_m2_cli.py", "tests_m2_eval_mcp.py", "tests_m2_primary.py",
-    "tests_inputvis.js", "tests_banner.js", "tests_typevis.py", "tests_takeover.py",
-    "tests_sechardening.py",
-    "tests_holds.js", "tests_offscreen.js", "tests_offparity_bg.js",
-    "tests_typecap.py", "tests_typecancel.js", "tests_release_e2e.py",
-    "tests_retry_timeout.py", "tests_mcp_stdio.py", "tests_group_churn.js",
+    "tests/tests_badge.js", "tests/tests_catalog_guard.py", "tests/tests_cdp_deadline.js",
+    "tests/tests_cursorctl.js", "tests/tests_live_smoke.py", "tests/tests_multicli.py", "tests/tests_options_keepalive.js",
+    "tests/tests_panel_picker.js", "tests/tests_reconcile.js", "tests/tests_swheal.js", "tests/tests_wrap.js",
+    "tests/tests_pairing.py",
+    "tests/tests_m0_inflight.py",
+    "tests/tests_m1_records.py",
+    "tests/tests_m1_legacy_revoke.py",
+    "tests/tests_m1_perrecord.py",
+    "tests/tests_m2_refs.py", "tests/tests_m2_cli.py", "tests/tests_m2_eval_mcp.py", "tests/tests_m2_primary.py",
+    "tests/tests_inputvis.js", "tests/tests_banner.js", "tests/tests_typevis.py", "tests/tests_takeover.py",
+    "tests/tests_sechardening.py",
+    "tests/tests_holds.js", "tests/tests_offscreen.js", "tests/tests_offparity_bg.js",
+    "tests/tests_typecap.py", "tests/tests_typecancel.js", "tests/tests_release_e2e.py",
+    "tests/tests_retry_timeout.py", "tests/tests_mcp_stdio.py", "tests/tests_group_churn.js",
     "bridge/backends/hermes.yaml", "bridge/backends/opencode.yaml", "bridge/backends/claude.yaml", "bridge/backends/gemini.yaml", "bridge/backends/README.md",
 ]
 
@@ -146,7 +146,7 @@ if hits:
 print("✓ no LAN IPs, home paths, or live token anywhere in dist")
 
 # --- verification: suite passes INSIDE the dist (self-contained proof) ------
-r = subprocess.run([sys.executable, "tests_chat_relay.py"], cwd=DIST, capture_output=True, text=True, timeout=300)
+r = subprocess.run([sys.executable, "tests/tests_chat_relay.py"], cwd=DIST, capture_output=True, text=True, timeout=300)
 tail = r.stdout.strip().splitlines()[-2:] if r.stdout else []
 print("dist suite:", " | ".join(tail), "| rc=", r.returncode)
 if r.returncode != 0:
