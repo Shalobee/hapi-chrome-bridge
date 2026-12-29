@@ -1685,6 +1685,64 @@ class Suite:
                        env=env2, cwd=str(ROOT), capture_output=True, timeout=60)
         check("S11 R5 HAPI_ALLOW_NO_CURSOR=1 escape hatch honored (op event cursor=false)",
               poll_until(lambda: log_has('"cursor": false'), 3, 0.2))
+    def s12(self):
+        print("\n== S12: turbo + batch defaults — fast but fully visible (v0.9.113) ==")
+        import subprocess
+        h = self.h
+        env = dict(h.env)
+        env.pop("HAPI_TURBO", None)
+        cli = [sys.executable, str(ROOT / "bridge" / "hapi_cli.py")]
+
+        def cli_run(args, extra=None, timeout=90):
+            e = dict(env)
+            if extra:
+                e.update(extra)
+            t0 = time.perf_counter()
+            pr = subprocess.run(cli + args, env=e, cwd=str(ROOT), capture_output=True, timeout=timeout)
+            return pr, time.perf_counter() - t0
+
+        def log_tail(n: int = 80) -> str:
+            try:
+                with open(self.bridge.log_path, "r", encoding="utf-8", errors="replace") as f:
+                    return "".join(f.readlines()[-n:])
+            except OSError:
+                return ""
+
+        def log_has(needle: str) -> bool:
+            return any(needle in ln for ln in log_tail().splitlines() if '"ev": "op"' in ln)
+
+        TXT = "turbo-batch-check-abcdefghijklmnop"   # 30 chars
+
+        # T1 single-op --turbo click: exits 0, cursor STILL animates, log STILL says
+        # cursor=true, and it is measurably faster than a normal click (self-calibrating:
+        # the baseline click is timed on this same machine right before).
+        _, d_norm = cli_run(["click", "--tab", str(self.tab_a), "--selector", "#topbtn"])
+        pr, dt = cli_run(["click", "--tab", str(self.tab_a), "--selector", "#topbtn", "--turbo"])
+        check("S12 T1 CLI --turbo click exits 0", pr.returncode == 0, pr.stderr.decode()[:150])
+        check("S12 T1 --turbo click still animates the cursor (overlay present)",
+              poll_until(lambda: self.page_eval(ORIGIN_A, "!!document.getElementById('__hapi_cursor')") is True, 2, 0.1))
+        check("S12 T1 --turbo click op event still carries cursor=true",
+              poll_until(lambda: log_has('"cursor": true'), 3, 0.2))
+        check("S12 T1 --turbo click wall-time < 75% of normal", dt < d_norm * 0.75,
+              f"turbo {dt:.2f}s vs normal {d_norm:.2f}s")
+
+        # T2 operator env door: HAPI_TURBO=1 makes a plain type_in wall-time collapse
+        # vs the human-cadence baseline, WITHOUT touching visibility: the log line must
+        # still say cursor=true + typed_via=real-keys (fast, fully visible).
+        # Red at base: env is unknown to the door → same wall-time as human cadence.
+        _, d_slow = cli_run(["type_in", "--tab", str(self.tab_a), "--selector", "#f1",
+                             "--text", TXT, "--speed", "1"])
+        pr3, d_env = cli_run(["type_in", "--tab", str(self.tab_a), "--selector", "#f1", "--text", TXT],
+                             extra={"HAPI_TURBO": "1"})
+        check("S12 T2 HAPI_TURBO=1 type_in wall < 50% of human cadence", d_env < d_slow * 0.5,
+              f"env {d_env:.2f}s vs human {d_slow:.2f}s")
+        check("S12 T2 HAPI_TURBO typed_via real-keys + cursor=true in the log (fully visible)",
+              poll_until(lambda: log_has('"cursor": true, "fast": false, "typed_via": "real-keys"'), 3, 0.2))
+        pr4, d_off = cli_run(["type_in", "--tab", str(self.tab_a), "--selector", "#f1",
+                              "--text", TXT, "--no-turbo"], extra={"HAPI_TURBO": "1"})
+        check("S12 T3 --no-turbo overrides HAPI_TURBO env", d_off > d_slow * 0.7,
+              f"no-turbo {d_off:.2f}s vs human {d_slow:.2f}s")
+
     def s9(self):
         print("\n== S9: group-churn race — rapid detach/re-attach stays attached (D3 fix pin) ==")
         h, sw = self.h, self.a.sw
@@ -1813,7 +1871,7 @@ def main() -> int:
     try:
         suite.boot()
         for name, fn in (("S0", suite.s0), ("S1", suite.s1), ("S2", suite.s2), ("S3", suite.s3), ("S4", suite.s4),
-                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10), ("S11", suite.s11)):
+                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10), ("S11", suite.s11), ("S12", suite.s12)):
             if suite.want(name) and not FAILS:
                 fn()
             elif FAILS and suite.want(name):

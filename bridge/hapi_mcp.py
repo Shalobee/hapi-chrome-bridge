@@ -62,8 +62,20 @@ def _cur(v):
     return True if (v is False and not _ALLOW_NO_CURSOR) else v
 
 
+# v0.9.113: turbo — fast but FULLY visible (flick cursor + zero-pause real keys).
+# Mirrors hapi_cli; hides nothing, so agents may use it freely. Operator default
+# HAPI_TURBO=1. `batch` steps are turbo by default via the shared hapi_batch core.
+_TURBO = _os.environ.get("HAPI_TURBO") == "1"
+
+
+def _turbo_on(a):
+    v = a.get("turbo")
+    return _TURBO if v is None else bool(v)
+
+
 _CURSOR = {
     "show_cursor": {"type": "boolean", "description": "Show the animated cursor (ALWAYS true since v0.9.112 — passing false is ignored unless the operator env HAPI_ALLOW_NO_CURSOR=1 is set)"},
+    "turbo": {"type": "boolean", "description": "v0.9.113: fast but fully visible — quick cursor flick + (typing) real keystrokes with no pauses; hides nothing. batch does this by default; operator default HAPI_TURBO=1"},
     "cursor_speed": {"type": "number", "description": "Cursor animation speed multiplier (1 = normal, 2.5 = slow)"},
 }
 _XY = {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"]}
@@ -110,7 +122,9 @@ def _b_netlog(a):
 
 
 def _b_click(a):
-    ca = {k: v for k, v in a.items() if k not in ("tab", "selector", "xy") and v is not None}
+    ca = {k: v for k, v in a.items() if k not in ("tab", "selector", "xy", "turbo") and v is not None}
+    if _turbo_on(a):
+        ca.setdefault("cursor_speed", 0.25)   # v0.9.113: flick, never off
     if a.get("xy"):
         ca["x"], ca["y"] = a["xy"]["x"], a["xy"]["y"]
         return ("click_xy", a["tab"], ca, 45.0)
@@ -124,6 +138,9 @@ def _b_type_in(a):
               "fast", "cadence", "speed"):   # v0.9.98 F2: fast/cadence/speed forwarded (real keys are the DEFAULT)
         if a.get(k) is not None:
             ta[k] = _cur(a[k]) if k == "show_cursor" else a[k]   # v0.9.112 R5
+    if _turbo_on(a):   # v0.9.113: flick + zero-pause real keys (explicit values above win)
+        ta.setdefault("cursor_speed", 0.25)
+        ta.setdefault("speed", 0)
     return ("type_in", a["tab"], ta, _op_timeout("type_in", ta))
 
 
@@ -141,6 +158,9 @@ def _b_form_fill(a):
               "fast", "cadence", "speed"):   # v0.9.98 F2: op-level fast + cadence for all fields
         if a.get(k) is not None:
             ff[k] = _cur(a[k]) if k == "show_cursor" else a[k]   # v0.9.112 R5
+    if _turbo_on(a):   # v0.9.113
+        ff.setdefault("cursor_speed", 0.25)
+        ff.setdefault("speed", 0)
     return ("form_fill", a["tab"], ff, _op_timeout("form_fill", ff, base=120.0))
 
 
@@ -157,7 +177,9 @@ def _b_eval_status(a): return ("eval_status", None, {"handle": a["handle"]}, 45.
 
 
 def _b_drag(a):
-    da = {k: v for k, v in a.items() if k not in ("tab", "from", "to", "from_xy", "to_xy") and v is not None}
+    da = {k: v for k, v in a.items() if k not in ("tab", "from", "to", "from_xy", "to_xy", "turbo") and v is not None}
+    if _turbo_on(a):
+        da.setdefault("cursor_speed", 0.25)
     da.setdefault("step_delay", 60)
     da.setdefault("hold_ms", 300)
     if a.get("from"):
@@ -183,11 +205,15 @@ def _b_type_focused(a):
     for k in ("fast", "speed", "cadence"):   # long-typing fix: these were DROPPED here, making fast/speed documented-but-no-op through the MCP door (the extension always supported them)
         if a.get(k) is not None:
             ta[k] = a[k]
+    if _turbo_on(a):   # v0.9.113: zero-pause real keys (no cursor to flick here)
+        ta.setdefault("speed", 0)
     return ("type_focused", a["tab"], ta, _op_timeout("type_focused", ta))
 
 
 def _b_dom_click(a):
-    da = {k: v for k, v in a.items() if k != "tab" and v is not None}
+    da = {k: v for k, v in a.items() if k not in ("tab", "turbo") and v is not None}
+    if _turbo_on(a):
+        da.setdefault("cursor_speed", 0.25)
     return ("dom_click", a["tab"], da, 45.0)
 
 
@@ -196,6 +222,8 @@ def _b_click_verify(a):
     for k in ("wait_ms", "probe", "show_cursor", "cursor_speed"):
         if a.get(k) is not None:
             ca[k] = _cur(a[k]) if k == "show_cursor" else a[k]   # v0.9.112 R5
+    if _turbo_on(a):
+        ca.setdefault("cursor_speed", 0.25)
     return ("click_and_verify", a["tab"], ca, 45.0)
 
 

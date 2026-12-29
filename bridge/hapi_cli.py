@@ -266,6 +266,17 @@ _BANNER_OFF: bool = False
 # (the user's own headless runs + the test suite). Agents cannot hide the cursor.
 _ALLOW_NO_CURSOR = os.environ.get("HAPI_ALLOW_NO_CURSOR") == "1"
 
+# v0.9.113: TURBO — fast but FULLY visible: cursor does a quick flick (0.25x anim),
+# typing is REAL keystrokes with zero pauses (speed 0). Hides nothing — unlike the
+# retired suppress flags agents may use it freely. `batch` runs turbo by default
+# (hapi_batch core); single ops opt in with --turbo or the operator env HAPI_TURBO=1.
+_TURBO = os.environ.get("HAPI_TURBO") == "1"
+TURBO_CURSOR_SPEED = 0.25
+TURBO_TYPE_SPEED = 0.0
+_TURBO_CURSORS = {"click", "click_xy", "click_and_verify", "dom_click", "drag",
+                  "type", "type_in", "type_focused", "form_fill"}
+_TURBO_TYPES = {"type", "type_in", "type_focused", "form_fill"}
+
 
 def _cursor_flag(a: dict):
     """Single CLI-side decision: False only survives with the operator env set."""
@@ -542,6 +553,11 @@ def main() -> int:
                     help="browser selector: id / slug / label / unique id-prefix >= 4")
 
     def add_common(p):
+        # v0.9.113: --turbo / --no-turbo (fast but fully visible; batch defaults ON)
+        p.add_argument("--turbo", dest="turbo", action="store_true", default=None,
+                       help="v0.9.113: fast but FULLY visible — quick cursor flick + real keystrokes with no pauses; hides nothing (batch does this by default; operator default HAPI_TURBO=1)")
+        p.add_argument("--no-turbo", dest="turbo", action="store_false",
+                       help="opt out of turbo (or HAPI_TURBO=1) for this call")
         # M2b: --tab accepts a plain tabId OR a composite <client-ref>/<tabId>
         # (split on the LAST '/'); the wire stays tab: integer (parsed in main).
         p.add_argument("--tab", required=True,
@@ -560,7 +576,7 @@ def main() -> int:
     p = sub.add_parser("click", parents=[cp]); add_common(p); g = p.add_mutually_exclusive_group(required=True); g.add_argument("--selector"); g.add_argument("--xy", help="x,y")
     p.add_argument("--show-cursor", dest="show_cursor", action="store_const", const=True, default=True, help="(default) animate the blue cursor to the click point + pulse (~200ms)")
     p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
-    p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=1.0, help="animation duration multiplier (4 = slow-mo demo; 1 = normal)")
+    p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=None, help="animation duration multiplier (4 = slow-mo demo; 1 = normal)")
     p.add_argument("--synthetic", action="store_true", help="v0.9.62: untrusted JS pointer-sequence click instead of trusted CDP input (works when trusted input is wedged — Bug 1, Etsy 2026-10-28)")
     p.add_argument("--probe", default=None, help='v0.9.62: truthy JS expression evaluated after the click; verified:false or probe_error → exit 1 (e.g. "document.querySelector(\'#bulk-bar\').offsetParent !== null")')
     p = sub.add_parser("click_and_verify", parents=[cp]); add_common(p); p.add_argument("--selector", required=True, help="CSS selector to click; reads back activeElement + URL in one round-trip")
@@ -568,7 +584,7 @@ def main() -> int:
     p.add_argument("--probe", default=None, help='v0.9.62: truthy JS expression checked after the click; if falsy, auto-retries with a synthetic JS pointer sequence and reports which path worked (via)')
     p.add_argument("--show-cursor", dest="show_cursor", action="store_const", const=True, default=True, help="(default) animate the blue cursor to the click point + pulse")
     p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
-    p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=1.0, help="animation duration multiplier (4 = slow-mo demo)")
+    p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=None, help="animation duration multiplier (4 = slow-mo demo)")
     p = sub.add_parser("drag", parents=[cp], help="v0.9.80: trusted CDP mouse drag — pick up --from, drop on --to, in ONE held debugger session (dnd-kit / sortable grids)")
     add_common(p)
     gf = p.add_mutually_exclusive_group(required=True); gf.add_argument("--from", help="CSS selector of the source element"); gf.add_argument("--from-xy", dest="from_xy", help="x,y source point")
@@ -578,7 +594,7 @@ def main() -> int:
     p.add_argument("--probe", default=None, help='truthy JS checked after the drop; verified:false or probe_error → exit 1 (e.g. "document.querySelectorAll(\'[aria-roledescription=sortable]\')[0].textContent.includes(\'8946429171\')")')
     p.add_argument("--show-cursor", dest="show_cursor", action="store_const", const=True, default=True, help="(default) animate the blue cursor along the drag")
     p.add_argument("--no-cursor", dest="show_cursor", action="store_false", help="DEPRECATED (v0.9.112): ignored unless operator env HAPI_ALLOW_NO_CURSOR=1")
-    p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=1.0, help="cursor animation duration multiplier (4 = slow-mo demo)")
+    p.add_argument("--cursor-speed", dest="cursor_speed", type=float, default=None, help="cursor animation duration multiplier (4 = slow-mo demo)")
     p = sub.add_parser("type", parents=[cp]); add_common(p); p.add_argument("--selector", required=True); p.add_argument("--text", required=True)
     p.add_argument("--fast", action="store_true", help="v0.9.98: instant insertText (no key events/caret). DEFAULT is now real per-key events — --fast opts back out for bulk fills")
     p.add_argument("--speed", type=float, default=None, help="typing cadence multiplier (0=real keys with zero pauses, 2=twice as fast, 0.5=twice as slow)")
@@ -795,11 +811,14 @@ def main() -> int:
         if tab_id is None:
             ap.error("--tab is required")
         op = args.op
+        # v0.9.113: turbo decision — --turbo > --no-turbo > operator env HAPI_TURBO.
+        _tb = a.get("turbo")
+        turbo = _TURBO if _tb is None else bool(_tb)
         if op == "click" and a.get("xy"):
             x, y = (int(round(float(v))) for v in a["xy"].split(","))
             xy_args = {"x": x, "y": y,
                        "show_cursor": _cursor_flag(a),   # v0.9.112 R5: on by default; --no-cursor only honored with operator env HAPI_ALLOW_NO_CURSOR=1
-                       "cursor_speed": a.get("cursor_speed") or 1.0}
+                       "cursor_speed": a.get("cursor_speed") or (TURBO_CURSOR_SPEED if turbo else 1.0)}   # v0.9.113: turbo = flick, never off
             if a.get("synthetic"): xy_args["synthetic"] = True      # v0.9.62: untrusted JS pointer sequence at x,y
             if a.get("probe"): xy_args["probe"] = a.get("probe")    # v0.9.62: post-click state probe
             payload = asyncio.run(_call("click_xy", tab_id, xy_args))
@@ -814,15 +833,21 @@ def main() -> int:
             ff_args = {"fields": fields}
             if a.get("fast"):
                 ff_args["fast"] = True   # v0.9.98: op-level fast = all fields insertText (POD bulk escape)
-            if a.get("speed") is not None:
-                ff_args["speed"] = a["speed"]   # 0 is meaningful (real keys, zero pauses) — send it
+            _sp = a.get("speed")
+            if _sp is None and turbo:
+                _sp = TURBO_TYPE_SPEED   # v0.9.113: turbo = real keystrokes, zero pauses (still typed_via=real-keys)
+            if _sp is not None:
+                ff_args["speed"] = _sp   # 0 is meaningful (real keys, zero pauses) — send it
             if a.get("cadence") is not None:
                 ff_args["cadence"] = a["cadence"]   # --cadence alias forwarded verbatim (extension reads speed; cadence kept for the wire contract)
             if a.get("focus_window"):
                 ff_args["focus_window"] = True
             ff_args["show_cursor"] = _cursor_flag(a)   # v0.9.112 R5: enforced at the door (was: only when explicitly passed)
-            if a.get("cursor_speed") is not None:
-                ff_args["cursor_speed"] = a["cursor_speed"]
+            _cs = a.get("cursor_speed")
+            if _cs is None and turbo:
+                _cs = TURBO_CURSOR_SPEED
+            if _cs is not None:
+                ff_args["cursor_speed"] = _cs
             payload = asyncio.run(_call("form_fill", tab_id, ff_args,
                                         timeout=a.get("timeout") or op_timeout("form_fill", ff_args, base=120.0)))
         elif op == "eval" and a.get("async_eval"):
@@ -835,7 +860,7 @@ def main() -> int:
         elif op == "drag":
             # v0.9.80: build clean from/to args (xy strings → {x,y}); gesture steps are derived
             # in-page by the op, so no --steps to send. verified:false → exit 1 (handled below).
-            da = {"show_cursor": _cursor_flag(a), "cursor_speed": a.get("cursor_speed") or 1.0,
+            da = {"show_cursor": _cursor_flag(a), "cursor_speed": a.get("cursor_speed") or (TURBO_CURSOR_SPEED if turbo else 1.0),
                   "step_delay": 60 if a.get("step_delay") is None else a["step_delay"],
                   "hold_ms": 300 if a.get("hold_ms") is None else a["hold_ms"]}
             if a.get("from"): da["from_selector"] = a["from"]
@@ -849,12 +874,17 @@ def main() -> int:
             op = "drag"
         else:
             _ga = {k: v for k, v in a.items()
-                   if k not in ("op", "tab", "xy", "client", "no_banner", "timeout")   # v0.9.98 F1: no_banner rides the FRAME (banner:false), never op args; --timeout is client-side only (op args byte-clean)
+                   if k not in ("op", "tab", "xy", "client", "no_banner", "timeout", "turbo")   # v0.9.98 F1: no_banner rides the FRAME (banner:false), never op args; --timeout is client-side only (op args byte-clean)
                    and v is not None
                    and not (k == "fast" and v is False)   # v0.9.98: unset --fast (store_true False) stays off the wire; extension default IS real keys
                    and not (k == "real_keys" and v is False)}   # legacy flag: only a True rides (harmless no-op)
             if "show_cursor" in _ga:
                 _ga["show_cursor"] = _cursor_flag(_ga)   # v0.9.112 R5: type/type_in/type_focused/dom_click/press — enforced at the door too
+            if turbo:   # v0.9.113: selector-click/type/etc. paths — flick + zero-pause real keys, visibility untouched
+                if op in _TURBO_CURSORS and _ga.get("cursor_speed") is None:
+                    _ga["cursor_speed"] = TURBO_CURSOR_SPEED
+                if op in _TURBO_TYPES and _ga.get("speed") is None:
+                    _ga["speed"] = TURBO_TYPE_SPEED
             # Long-typing fix: typing ops get a payload-scaled deadline (see op_timeout);
             # every other op keeps the flat 45 s. --timeout overrides either.
             payload = asyncio.run(_call(op, tab_id, _ga,

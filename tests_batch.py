@@ -174,6 +174,24 @@ def main():
     names = {t["name"] for t in hapi_mcp.tool_descriptors()}
     check("MCP exposes hapi_batch", "hapi_batch" in names)
 
+    # --- v0.9.113 batch = volume mode: TURBO by default (fast but FULLY visible —
+    # cursor flick 0.25 + real keys with zero pauses; hides nothing, so agents are
+    # free to use it, unlike the retired suppress flags). Red at base: no speed /
+    # cursor_speed lands on the wire.
+    c, out = run([{"op": "type_in", "tab": 7, "args": {"selector": "#f", "text": "turbo"}},
+                  {"op": "click", "tab": 7, "args": {"selector": "#b"}}])
+    a_type = next(s[2] for s in c.seen if s[0] == "type_in")
+    a_click = next(s[2] for s in c.seen if s[0] == "click")
+    check("batch type_in defaults speed 0 + cursor flick 0.25",
+          a_type.get("speed") == 0 and a_type.get("cursor_speed") == 0.25, str(a_type))
+    check("batch click defaults to cursor flick 0.25",
+          a_click.get("cursor_speed") == 0.25, str(a_click))
+    c, out = run([{"op": "type_in", "tab": 7, "args": {"selector": "#f", "text": "x",
+                                                       "speed": 1, "cursor_speed": 1}}])
+    check("explicit step speed/cursor_speed beat the turbo defaults",
+          c.seen[0][2].get("speed") == 1 and c.seen[0][2].get("cursor_speed") == 1,
+          str(c.seen[0][2]))
+
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 

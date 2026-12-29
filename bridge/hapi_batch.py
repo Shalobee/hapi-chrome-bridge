@@ -12,9 +12,10 @@ the CLI, so shell-capable harnesses get the identical win without MCP.
 
 Each step reuses the MCP tool builders (single source of truth for op/arg
 mapping), so a batch step cannot drift from what `hapi <op>` sends on the wire.
-v0.9.98: typed ops (type/type_in/type_focused/form_fill) now default to real
-per-key events with human cadence — pass "fast":true (and/or "speed":0) in step
-args for bulk fills.
+v0.9.98: typed ops (type/type_in/type_focused/form_fill) default to real per-key
+events. v0.9.113: batch steps default to TURBO (real keys with NO inter-key pauses +
+a quick cursor flick) — fully visible, just fast. Opt a step back to human cadence
+with "turbo": false, or use normal per-op calls for watchable single actions.
 """
 from __future__ import annotations
 
@@ -31,6 +32,10 @@ import hapi_mcp as _mcp
 # the SAME builder functions the MCP tools use: builder(step_args) ->
 # (wire_op, tab_id, wire_args, timeout). step_args always carries "tab" merged
 # in when the step supplies one.
+# v0.9.113: interaction ops that receive the turbo defaults (see run_batch).
+_TURBO_STEP_OPS = {"click", "click_and_verify", "dom_click", "drag",
+                   "type", "type_in", "type_focused", "form_fill"}
+
 STEP_OPS = {
     "status": _mcp._b_status,
     "list": _mcp._b_list,
@@ -144,6 +149,13 @@ async def run_batch(steps: list, call_fn, stop_on_error: bool = True, quiet: boo
         sargs = dict(step.get("args") or {})
         if step.get("tab") is not None:
             sargs["tab"] = step["tab"]
+        # v0.9.113: batch = volume mode → TURBO by default (flick cursor + zero-pause
+        # real keys; hides NOTHING, so it is always safe/visible). Only interaction
+        # steps (read ops stay byte-clean). A step can opt OUT with "turbo": false
+        # for human pacing; explicit cursor_speed/speed win either way. The shared
+        # builders apply the values.
+        if op_name in _TURBO_STEP_OPS and sargs.get("turbo") is not False:
+            sargs["turbo"] = True
         try:
             op, tab_id, op_args, timeout = builder(sargs)
         except (KeyError, TypeError) as e:

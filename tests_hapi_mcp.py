@@ -91,9 +91,11 @@ def main():
     for must in ("hapi_status", "hapi_list_tabs", "hapi_click", "hapi_type_in", "hapi_drag",
                  "hapi_upload", "hapi_capture", "hapi_form_fill", "hapi_eval", "hapi_open_tab"):
         check(f"tool present: {must}", must in names)
-    # v0.9.79-era cursor default must be documented visible-by-default
+    # v0.9.79-era cursor default must be documented visible-by-default;
+    # v0.9.112 strengthened the wording to "ALWAYS true" (doors ignore suppress).
     click_tool = next(t for t in tools if t["name"] == "hapi_click")
-    check("click tool documents cursor default true", "default true" in click_tool["inputSchema"]["properties"]["show_cursor"]["description"])
+    _scd = click_tool["inputSchema"]["properties"]["show_cursor"]["description"]
+    check("click tool documents cursor always on", "ALWAYS true" in _scd or "default true" in _scd)
 
     # --- builders: exact op/arg mapping mirrors hapi_cli ---
     c = Calls()
@@ -108,6 +110,23 @@ def main():
     call_tool(c, "hapi_click", {"tab": 42, "selector": "#btn", "probe": "x"})
     op, tab, args, to = c.seen[0]
     check("click selector -> click op", op == "click" and args["selector"] == "#btn" and args["probe"] == "x")
+
+    # v0.9.113 turbo: fast but fully visible — flick cursor + (typing) real keys with
+    # zero pauses. 'turbo' itself must never ride the wire; explicit values win.
+    c = Calls()
+    call_tool(c, "hapi_click", {"tab": 42, "selector": "#btn", "turbo": True})
+    op, tab, args, to = c.seen[0]
+    check("click turbo -> cursor_speed 0.25, no turbo key on wire",
+          args.get("cursor_speed") == 0.25 and "turbo" not in args, str(args))
+    c = Calls()
+    call_tool(c, "hapi_type_in", {"tab": 42, "selector": "#f", "text": "x", "turbo": True})
+    op, tab, args, to = c.seen[0]
+    check("type_in turbo -> speed 0 + flick cursor", args.get("speed") == 0
+          and args.get("cursor_speed") == 0.25 and "turbo" not in args, str(args))
+    c = Calls()
+    call_tool(c, "hapi_click", {"tab": 42, "selector": "#btn", "turbo": True, "cursor_speed": 1})
+    check("explicit cursor_speed survives turbo", c.seen[0][2].get("cursor_speed") == 1,
+          str(c.seen[0][2]))
 
     c = Calls()
     call_tool(c, "hapi_drag", {"tab": 5, "from": "#a", "to": "#b", "hold_ms": 450})
