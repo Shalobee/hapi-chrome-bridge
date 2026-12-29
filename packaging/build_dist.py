@@ -28,7 +28,7 @@ FILES = [
     # inventory sweep 2026-12-28: suites that accumulated but silently never shipped (the known pitfall)
     "tests/tests_badge.js", "tests/tests_catalog_guard.py", "tests/tests_cdp_deadline.js",
     "tests/tests_cursorctl.js", "tests/tests_live_smoke.py", "tests/tests_multicli.py", "tests/tests_options_keepalive.js",
-    "tests/tests_panel_picker.js", "tests/tests_reconcile.js", "tests/tests_swheal.js", "tests/tests_wrap.js",
+    "tests/tests_panel_picker.js", "tests/tests_panel_effort.js", "tests/tests_reconcile.js", "tests/tests_swheal.js", "tests/tests_wrap.js",
     "tests/tests_pairing.py",
     "tests/tests_m0_inflight.py",
     "tests/tests_m1_records.py",

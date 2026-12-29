@@ -14,7 +14,8 @@ const path = require("path");
 let JSDOM;
 try { ({ JSDOM } = require("jsdom")); }
 catch (_) {
-  try { ({ JSDOM } = require("<HOME>/.hermes/cache/scratch/picker-harness/node_modules/jsdom")); }
+  // dev-only dep; $PICKER_JSDOM = a dir containing node_modules/jsdom (same convention as tests_panel_picker)
+  try { ({ JSDOM } = require(path.join(process.env.PICKER_JSDOM || ".", "node_modules", "jsdom"))); }
   catch (__) {
     console.log("SKIP tests_panel_effort — jsdom not installed");
     process.exit(0);
