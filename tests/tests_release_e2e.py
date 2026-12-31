@@ -252,8 +252,28 @@ try {
 PAGE_P2 = PAGE_P1.replace("HAPI-E2E-A", "HAPI-E2E-B")
 
 
+PAGE_TT = """<!doctype html><html><head><meta charset="utf-8"><title>HAPI-E2E-TT</title></head><body>
+<h1 id="head">Trusted Types page</h1>
+<input id="tt1" placeholder="tt1" style="margin:6px;">
+<button id="topbtn" style="position:fixed;top:6px;left:50%;transform:translateX(-50%);padding:10px 24px;">TOP</button>
+<script>window.__ttBtnClicked = 0; document.getElementById('topbtn').addEventListener('click', function(){ window.__ttBtnClicked++; });</script>
+</body></html>"""
+
+
 class PageHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        # v0.9.114 S13: /tt is served WITH a Trusted Types CSP — innerHTML sinks throw,
+        # exactly like YouTube Creator Studio (field report 2026-12-30: the cursor +
+        # pill injections used innerHTML, so click ops FAILED outright on such pages).
+        if self.path.startswith("/tt"):
+            body = PAGE_TT.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Security-Policy", "require-trusted-types-for 'script'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         # B's browser loads ORIGIN_B/p1 — origin (not just path /p2) selects the
         # B-branded page so S6's per-origin title asserts hold.
         is_b = self.path.startswith("/p2") or self.server.server_address[1] == HTTP_B
@@ -1743,6 +1763,48 @@ class Suite:
         check("S12 T3 --no-turbo overrides HAPI_TURBO env", d_off > d_slow * 0.7,
               f"no-turbo {d_off:.2f}s vs human {d_slow:.2f}s")
 
+    def s13(self):
+        print("\n== S13: Trusted Types pages — presence never breaks ops (v0.9.114) ==")
+        import subprocess
+        h = self.h
+        env = dict(h.env)
+        cli = [sys.executable, str(ROOT / "bridge" / "hapi_cli.py")]
+
+        def cli_run(args, timeout=90):
+            pr = subprocess.run(cli + args, env=env, cwd=str(ROOT), capture_output=True, timeout=timeout)
+            return pr, pr.stderr.decode(errors="replace")
+
+        def pe(expr):
+            return self.page_eval("/tt", expr)
+
+        # Navigate the A tab to the Trusted Types page (innerHTML sinks throw there).
+        h.cli_json("navigate", "--tab", str(self.tab_a), "--url", ORIGIN_A + "/tt")
+        check("S13 T1 TT page loaded",
+              poll_until(lambda: pe("!!document.getElementById('topbtn')") is True, 8, 0.3))
+
+        # The headline defect: on YouTube the innerHTML cursor injection threw THROUGH
+        # visualCursorMove and FAILED the click op itself. Must exit 0 here.
+        pr, errtxt = cli_run(["click", "--tab", str(self.tab_a), "--selector", "#topbtn"])
+        check("S13 T2 click on a Trusted Types page succeeds (no TrustedHTML throw)", pr.returncode == 0,
+              errtxt[:180])
+        check("S13 T2 the button actually received the click",
+              poll_until(lambda: (pe("window.__ttBtnClicked") or 0) >= 1, 3, 0.2))
+        check("S13 T2 cursor overlay present (not swallowed by CSP)",
+              poll_until(lambda: pe("!!document.getElementById('__hapi_cursor_dot')") is True, 2, 0.1))
+        check("S13 T2 cursor arrow SVG built via DOM (querySelector finds the svg child)",
+              poll_until(lambda: pe("!!document.querySelector('#__hapi_cursor_dot svg')") is True, 2, 0.1))
+        check("S13 T2 pill armed on a Trusted Types page",
+              poll_until(lambda: pe("!!document.getElementById('__hapi_banner')") is True, 3, 0.2))
+
+        # Doctrine: an eval op (eval-heavy agents made the pill vanish entirely) must
+        # re-arm the pill. Wait for the idle self-hide first so the arming is provable.
+        check("S13 T3 pill self-hides when idle",
+              poll_until(lambda: pe("!!document.getElementById('__hapi_banner')") is False, 12, 0.5))
+        pr, errtxt = cli_run(["eval", "--tab", str(self.tab_a), "--js", "1+1"])
+        check("S13 T3 eval op exits 0 on the TT page", pr.returncode == 0, errtxt[:150])
+        check("S13 T3 eval op re-arms the pill (v0.9.114 doctrine)",
+              poll_until(lambda: pe("!!document.getElementById('__hapi_banner')") is True, 3, 0.2))
+
     def s9(self):
         print("\n== S9: group-churn race — rapid detach/re-attach stays attached (D3 fix pin) ==")
         h, sw = self.h, self.a.sw
@@ -1871,7 +1933,7 @@ def main() -> int:
     try:
         suite.boot()
         for name, fn in (("S0", suite.s0), ("S1", suite.s1), ("S2", suite.s2), ("S3", suite.s3), ("S4", suite.s4),
-                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10), ("S11", suite.s11), ("S12", suite.s12)):
+                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10), ("S11", suite.s11), ("S12", suite.s12), ("S13", suite.s13)):
             if suite.want(name) and not FAILS:
                 fn()
             elif FAILS and suite.want(name):

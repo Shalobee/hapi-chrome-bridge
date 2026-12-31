@@ -15,12 +15,16 @@ let pass = 0;
 const ok = (name, fn) => { fn(); pass++; console.log("  ok ", name); };
 
 // ---- show-set: DERIVED single source (GATED_OPS ∪ {scroll}) ----
-ok("T1 bannerOpsSet = GATED_OPS ∪ {scroll} (every gate op, +scroll, no eval_status/netlog)", () => {
+ok("T1 bannerOpsSet = GATED_OPS ∪ {scroll} ∪ CDP-presence ops (v0.9.114 doctrine)", () => {
   const ops = ban.bannerOpsSet(gate.GATED_OPS);
   for (const g of gate.GATED_OPS) assert.ok(ops.has(g), "must contain gated op " + g);
   assert.ok(ops.has("scroll"), "scroll must show the banner");
-  assert.strictEqual(ops.size, gate.GATED_OPS.size + 1, "exactly GATED ∪ {scroll}");
-  for (const ex of ["eval_status", "eval_cancel", "netlog", "get_text", "find", "capture"])
+  // v0.9.114: eval-family ops that ride the debugger session MUST arm the pill —
+  // an eval-heavy agent (YouTube upload field report) otherwise shows NO pill at all.
+  for (const must of ["eval", "eval_status", "capture"])
+    assert.ok(ops.has(must), must + " must show the banner (v0.9.114)");
+  // binding-path read ops stay out: arming them would spin up a debugger just for presence.
+  for (const ex of ["eval_cancel", "netlog", "get_text", "find", "query", "html", "forms", "wait_for", "title_url"])
     assert.ok(!ops.has(ex), ex + " must NOT show the banner");
 });
 
@@ -46,7 +50,7 @@ function el(tag) {
 }
 function runInject(opts, prevTimers, prevCalls, existingBody) {
   const body = existingBody || el("body");
-  const document = { body, getElementById: (id) => body._find(id), createElement: (t) => el(t) };
+  const document = { body, getElementById: (id) => body._find(id), createElement: (t) => el(t), createElementNS: (ns, t) => { const e = el(t); e._ns = ns; return e; } };
   const timers = prevTimers || [];
   const calls = prevCalls || [];
   const win = { __hapiTakeover: (p) => calls.push(p) };

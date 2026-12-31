@@ -36,6 +36,14 @@ function bannerOpsSet(gatedOps) {
   const s = new Set();
   try { for (const x of (gatedOps || [])) s.add(String(x)); } catch (_) { /* non-iterable → scroll-only */ }
   s.add("scroll");
+  // v0.9.114 (the user doctrine: "the pill shows no matter what, like the blue border"):
+  // an agent doing eval-heavy work (YouTube upload editing field report) made the pill
+  // vanish entirely — eval-family ops ride the debugger session but armed nothing, so
+  // between gated ops the pill never existed. These ops ALWAYS have a live CDP session
+  // anyway (no extra attach); read-only binding-path ops (find/get_text/…) stay out to
+  // avoid spinning up a debugger just for presence — the 6 s idle window + neighboring
+  // ops cover those gaps.
+  s.add("eval"); s.add("eval_status"); s.add("capture");
   return s;
 }
 
@@ -110,8 +118,21 @@ function bannerInjectExpr(opts) {
       b.style.cssText = "position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:7px;padding:5px 14px;background:rgba(240,246,255,.97);border:1.5px solid #3b82f6;border-top:0;border-radius:0 0 999px 999px;color:#1e293b;font:13px/1.2 system-ui,sans-serif;box-shadow:0 2px 10px rgba(37,99,235,.28);pointer-events:none;opacity:1;max-width:min(92vw,520px);";
       const sp = document.createElement("div");
       sp.style.cssText = "width:14px;height:14px;flex:0 0 14px;";
-      // SMIL spinner — markup, not script: CSP-immune like everything else here.
-      sp.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="9" fill="none" stroke="#3b82f6" stroke-width="3" stroke-dasharray="14 42" stroke-linecap="round"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1.1s" repeatCount="indefinite"/></circle></svg>';
+      // v0.9.114: SVG built via createElementNS, NOT innerHTML — Trusted Types pages
+      // (YouTube) reject raw HTML assignment and threw the pill away entirely
+      // (field report 2026-12-30). DOM construction APIs are never filtered.
+      const SVGNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(SVGNS, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("width", "14"); svg.setAttribute("height", "14");
+      const circ = document.createElementNS(SVGNS, "circle");
+      circ.setAttribute("cx", "12"); circ.setAttribute("cy", "12"); circ.setAttribute("r", "9");
+      circ.setAttribute("fill", "none"); circ.setAttribute("stroke", "#3b82f6"); circ.setAttribute("stroke-width", "3");
+      circ.setAttribute("stroke-dasharray", "14 42"); circ.setAttribute("stroke-linecap", "round");
+      const anim = document.createElementNS(SVGNS, "animateTransform");
+      anim.setAttribute("attributeName", "transform"); anim.setAttribute("type", "rotate");
+      anim.setAttribute("from", "0 12 12"); anim.setAttribute("to", "360 12 12");
+      anim.setAttribute("dur", "1.1s"); anim.setAttribute("repeatCount", "indefinite");
+      circ.appendChild(anim); svg.appendChild(circ); sp.appendChild(svg);
       const msg = document.createElement("span");
       msg.id = ID + "_msg";
       msg.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";

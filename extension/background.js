@@ -2606,6 +2606,11 @@ async function bringTabToFront(tabId) {
 // successive clicks look like the cursor moving from one target to the next.
 async function visualCursorMove(tabId, x, y, speed) {
   const s = Math.max(0.25, Number(speed) || 1);   // duration multiplier (4 = slow-mo demo)
+  // v0.9.114 doctrine: presence must NEVER fail the op it decorates. An injection
+  // rejected by page CSP (or any eval error) degrades to an invisible cursor and is
+  // logged — it must not cost the agent a real click (field report 2026-12-30:
+  // Trusted Types on YouTube threw through this call and failed click ops outright).
+  try {
   await cdpEvalRaw(tabId, `new Promise((resolve) => {
     const X = ${x}, Y = ${y};
     const SPEED = ${s};
@@ -2629,7 +2634,16 @@ async function visualCursorMove(tabId, x, y, speed) {
       // exactly on the click point, like a real cursor. White outline + drop
       // shadow keep it visible on any background.
       dot.style.cssText = 'position:absolute;width:24px;height:24px;margin:-3px 0 0 -5.5px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));';
-      dot.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M5.5 3.21V20.8c0 .45.54.67.85.35l4.86-4.86a.5.5 0 0 1 .35-.15h6.87c.45 0 .67-.54.35-.85L6.35 2.85a.5.5 0 0 0-.85.36Z" fill="#2563eb" stroke="#fff" stroke-width="1.2"/></svg>';
+      // v0.9.114: SVG built via createElementNS — raw innerHTML is REJECTED on
+      // Trusted Types pages (YouTube CSP crashed the click op itself; field report
+      // 2026-12-30). DOM construction APIs are never filtered by Trusted Types.
+      const SVGNS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(SVGNS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '24'); svg.setAttribute('height', '24');
+      const path = document.createElementNS(SVGNS, 'path');
+      path.setAttribute('d', 'M5.5 3.21V20.8c0 .45.54.67.85.35l4.86-4.86a.5.5 0 0 1 .35-.15h6.87c.45 0 .67-.54.35-.85L6.35 2.85a.5.5 0 0 0-.85.36Z');
+      path.setAttribute('fill', '#2563eb'); path.setAttribute('stroke', '#fff'); path.setAttribute('stroke-width', '1.2');
+      svg.appendChild(path); dot.appendChild(svg);
       const ring = document.createElement('div');
       ring.id = '__hapi_cursor_ring';
       ring.style.cssText = 'position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;border:3px solid #3b82f6;opacity:0;transform:scale(.4);';
@@ -2663,6 +2677,7 @@ async function visualCursorMove(tabId, x, y, speed) {
     window.__hapiCursorXY = [X, Y];
     setTimeout(resolve, MOVE_MS + 25);
   })`);
+  } catch (e) { try { swLog("cursor move failed on tab " + tabId + ": " + String((e && e.message) || e)); } catch (_) {} }
 }
 // Fire the click-pulse ring at (x,y), then schedule overlay cleanup.
 async function visualCursorPulse(tabId, x, y, speed) {
