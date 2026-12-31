@@ -123,6 +123,8 @@ def _b_netlog(a):
 
 def _b_click(a):
     ca = {k: v for k, v in a.items() if k not in ("tab", "selector", "xy", "turbo") and v is not None}
+    if "show_cursor" in ca:
+        ca["show_cursor"] = _cur(ca["show_cursor"])   # v0.9.116 (external review): v0.9.112 policy was bypassable here — click/drag/dom_click copied show_cursor RAW while type_in/form_fill/click_verify applied _cur. Agents cannot hide the cursor; only operator HAPI_ALLOW_NO_CURSOR=1 passes false through.
     if _turbo_on(a):
         ca.setdefault("cursor_speed", 0.25)   # v0.9.113: flick, never off
     if a.get("xy"):
@@ -178,6 +180,8 @@ def _b_eval_status(a): return ("eval_status", None, {"handle": a["handle"]}, 45.
 
 def _b_drag(a):
     da = {k: v for k, v in a.items() if k not in ("tab", "from", "to", "from_xy", "to_xy", "turbo") and v is not None}
+    if "show_cursor" in da:
+        da["show_cursor"] = _cur(da["show_cursor"])   # v0.9.116 cursor policy (see _b_click)
     if _turbo_on(a):
         da.setdefault("cursor_speed", 0.25)
     da.setdefault("step_delay", 60)
@@ -212,6 +216,8 @@ def _b_type_focused(a):
 
 def _b_dom_click(a):
     da = {k: v for k, v in a.items() if k not in ("tab", "turbo") and v is not None}
+    if "show_cursor" in da:
+        da["show_cursor"] = _cur(da["show_cursor"])   # v0.9.116 cursor policy (see _b_click)
     if _turbo_on(a):
         da.setdefault("cursor_speed", 0.25)
     return ("dom_click", a["tab"], da, 45.0)

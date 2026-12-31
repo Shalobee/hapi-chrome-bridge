@@ -101,8 +101,8 @@ def main():
     c = Calls()
     r = call_tool(c, "hapi_click", {"tab": 42, "xy": {"x": 10, "y": 20}, "show_cursor": False})
     op, tab, args, to = c.seen[0]
-    check("click xy -> click_xy op with x/y ints and show_cursor",
-          op == "click_xy" and tab == 42 and args["x"] == 10 and args["y"] == 20 and args["show_cursor"] is False)
+    check("click xy -> click_xy + cursor policy enforced (show_cursor:false -> True)",
+          op == "click_xy" and tab == 42 and args["x"] == 10 and args["y"] == 20 and args["show_cursor"] is True)
     check("click result isError false", r["result"]["isError"] is False
           and r["result"]["content"][0]["type"] == "text")
 
@@ -245,7 +245,7 @@ def main():
     c = Calls()
     call_tool(c, "hapi_dom_click", {"tab": 7, "text": "GENERATE", "show_cursor": False})
     op, tab, args, to = c.seen[0]
-    check("dom_click text/label variant forwarded", op == "dom_click" and args["text"] == "GENERATE" and args["show_cursor"] is False)
+    check("dom_click forwards text + cursor policy enforced", op == "dom_click" and args["text"] == "GENERATE" and args["show_cursor"] is True)
 
     c = Calls()
     call_tool(c, "hapi_type_focused", {"tab": 7, "text": "hi"})

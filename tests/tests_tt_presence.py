@@ -137,5 +137,25 @@ check("visualCursorMove body is exception-safe (presence never breaks ops)",
       "v0.9.114" in BG and "cursor move failed" in BG,
       "needs try/catch + swLog")
 
+# v0.9.116 (external review, HIGH): the SAME doctrine was missing on
+# visualCursorPulse — 6 call sites awaited it WITHOUT try/catch. When the
+# transient re-attach raced (CDP detach between click and pulse), the throw
+# escaped into runWithHeal, which RETRIED THE WHOLE OP — a landed click
+# executed twice (double-submit). Behavioral: force cdpEvalRaw to throw and
+# assert the pulse promise still resolves. Red at base: it rejects.
+mp = re.search(r"async function visualCursorPulse\(tabId, x, y, speed\)[\s\S]*?\n\}", BG)
+check("visualCursorPulse fn extracted", bool(mp))
+if mp:
+    js = mp.group(0) + """
+    globalThis.cdpEvalRaw = async () => { throw new Error("Debugger is not attached"); };
+    globalThis.swLog = () => {};
+    visualCursorPulse(1, 5, 5, 1).then(
+      () => console.log("PULSE_SWALLOWED"),
+      (e) => console.log("PULSE_THREW: " + e.message));
+    """
+    r = run_js(js)
+    check("cdpEvalRaw failure swallowed by visualCursorPulse (no op retry / double click)",
+          "PULSE_SWALLOWED" in r.stdout, (r.stdout + r.stderr)[-200:])
+
 print("FAILS:", fails)
 sys.exit(1 if fails else 0)

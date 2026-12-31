@@ -59,8 +59,8 @@ def main():
     ])
     check("3 steps -> 3 relay calls in order",
           [s[0] for s in c.seen] == ["find", "click_xy", "status"], f"{c.seen}")
-    check("click step maps to click_xy with x/y + show_cursor",
-          c.seen[1][2]["x"] == 10 and c.seen[1][2]["show_cursor"] is False)
+    check("click step maps to click_xy + cursor policy enforced (batch included)",
+          c.seen[1][2]["x"] == 10 and c.seen[1][2]["show_cursor"] is True)
     check("tab-scoped steps carry their tab; global steps tab None",
           c.seen[0][1] == 7 and c.seen[2][1] is None)
     check("all_ok true + ran/planned", out["all_ok"] and out["ran"] == 3 and out["planned"] == 3

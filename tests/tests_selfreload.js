@@ -19,7 +19,8 @@ async function t(name, fn) {
   catch (e) { console.error("FAIL " + name + ": " + e.message); process.exitCode = 1; }
 }
 
-function harness({ diskVersion, curVersion, attached, dbgAttached, fetchOk, fetchThrow }) {
+function harness({ diskVersion, curVersion, attached, dbgAttached, fetchOk, fetchThrow,
+                   chatRunning, gateCount, bootPendingAttached }) {
   const state = { reloaded: 0, logs: [] };
   const chrome = {
     runtime: {
@@ -28,7 +29,8 @@ function harness({ diskVersion, curVersion, attached, dbgAttached, fetchOk, fetc
       reload: () => { state.reloaded++; },
     },
   };
-  const sw = { attached: attached || {} };
+  const sw = { attached: attached || {}, chatState: { running: !!chatRunning, session: "" } };
+  const gateQueue = { size: gateCount || 0 };
   const cdpAttached = new Set((dbgAttached || []).map(Number));   // the SW's own live CDP-session set
   const swLog = (s) => state.logs.push(String(s));
   const fetch = async () => {
@@ -36,8 +38,16 @@ function harness({ diskVersion, curVersion, attached, dbgAttached, fetchOk, fetc
     if (fetchOk === false) return { ok: false };
     return { ok: true, json: async () => ({ version: diskVersion }) };
   };
-  const f = new Function("chrome", "sw", "cdpAttached", "swLog", "fetch", "swVerCheckAt",
-                         fnSrc + "\nreturn selfReloadCheck;")(chrome, sw, cdpAttached, swLog, fetch, 0);
+  // Cold-wake simulation: boot() hydration lands ASYNC and is what actually populates
+  // sw.attached from chrome.storage. Until it resolves, sw.attached is legitimately {}.
+  const ensureBoot = () => bootPendingAttached
+    ? new Promise((res) => setTimeout(() => {
+        for (const tid of Object.keys(bootPendingAttached)) sw.attached[tid] = bootPendingAttached[tid];
+        res();
+      }, 30))
+    : Promise.resolve();
+  const f = new Function("chrome", "sw", "cdpAttached", "swLog", "fetch", "swVerCheckAt", "ensureBoot", "gateQueue",
+                         fnSrc + "\nreturn selfReloadCheck;")(chrome, sw, cdpAttached, swLog, fetch, 0, ensureBoot, gateQueue);
   return { f, state };
 }
 
@@ -86,6 +96,48 @@ function harness({ diskVersion, curVersion, attached, dbgAttached, fetchOk, fetc
     const first = state.reloaded;
     await f();
     assert.strictEqual(state.reloaded, first, "second call must be throttled");
+  });
+
+  // v0.9.116 hardening (external review: agy CRITICAL#1 + claude MEDIUM):
+  await t("cold SW wake: boot hydration still in flight with attached tabs -> MUST NOT reload", async () => {
+    // The alarm can wake a cold SW whose sw.attached is still {} because boot() has not
+    // resolved yet. If the version check races ahead of hydration, the reload yanks
+    // tabs that ARE attached (persisted state says so). selfReloadCheck must await
+    // ensureBoot() before consulting the idle guard.
+    const { f, state } = harness({ diskVersion: "9.9.9", curVersion: "0.9.114", attached: {},
+                                   bootPendingAttached: { "77": { url: "https://example.com" } } });
+    await f();
+    assert.strictEqual(state.reloaded, 0, "must not reload while hydration pending attached tabs");
+    assert.ok(state.logs.some((l) => /deferring reload/.test(l)), "defer logged after hydration");
+  });
+
+  await t("agent chat turn running -> DEFERS", async () => {
+    const { f, state } = harness({ diskVersion: "9.9.9", curVersion: "0.9.114", attached: {}, chatRunning: true });
+    await f();
+    assert.strictEqual(state.reloaded, 0, "mid-turn reload loses the streaming turn + panel context");
+    assert.ok(state.logs.some((l) => /deferring reload/.test(l)));
+  });
+
+  await t("pending approval gate -> DEFERS", async () => {
+    const { f, state } = harness({ diskVersion: "9.9.9", curVersion: "0.9.114", attached: {}, gateCount: 1 });
+    await f();
+    assert.strictEqual(state.reloaded, 0, "reload would drop the in-memory gate and orphan the CLI caller");
+    assert.ok(state.logs.some((l) => /deferring reload/.test(l)));
+  });
+
+  await t("keepalive alarm registered UNCONDITIONALLY (offscreen installs included)", async () => {
+    // agy CRITICAL#1: the create sat inside the NON-offscreen boot branch, so an
+    // offscreen-mode install never registered the alarm -> selfReloadCheck never fired
+    // -> the zero-click update story silently dies the day Chrome enables offscreen.
+    const am = src.match(/function ensureKeepaliveAlarm\(\)\s*\{[\s\S]*?\n\}/);
+    if (!am) throw new Error("ensureKeepaliveAlarm() not present — alarm registration is still branch-gated");
+    let created = 0;
+    const chrome = { alarms: { create: (name, opts) => { if (name === "hapi-keepalive" && opts && opts.periodInMinutes <= 0.5) created++; } } };
+    new Function("chrome", am[0] + "\nensureKeepaliveAlarm();")(chrome);
+    assert.strictEqual(created, 1, "alarm must be created");
+    // and it must be called on EVERY SW wake, not inside a HAS_OFFSCREEN-conditional branch:
+    const call = src.match(/^ensureKeepaliveAlarm\(\);/m);
+    if (!call) throw new Error("ensureKeepaliveAlarm() is not a top-level (unconditional) call");
   });
 
   console.log(`\n${n} self-reload checks`);

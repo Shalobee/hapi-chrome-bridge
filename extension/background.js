@@ -2683,6 +2683,12 @@ async function visualCursorMove(tabId, x, y, speed) {
 async function visualCursorPulse(tabId, x, y, speed) {
   const s = Math.max(0.25, Number(speed) || 1);
   const pulseMs = Math.round(380 * s);
+  // v0.9.116 (external review, HIGH): same doctrine as visualCursorMove (v0.9.114) —
+  // presence must NEVER fail the op it decorates. A pulse throw (transient CDP
+  // detach between the click and the pulse) escaped through 6 unguarded await
+  // sites into runWithHeal's retry loop, RE-RUNNING the whole op: a click that
+  // had already landed executed twice (double-submit class).
+  try {
   await cdpEvalRaw(tabId, `(() => {
     const ov = document.getElementById('__hapi_cursor');
     if (!ov) return false;
@@ -2706,6 +2712,7 @@ async function visualCursorPulse(tabId, x, y, speed) {
     }, DWELL);
     return true;
   })()`);
+  } catch (e) { try { swLog("cursor pulse failed: " + String((e && e.message) || e)); } catch (_) {} }
 }
 // v0.9.63 T2 Bug 2: quoted throw-statement for "selector not found" — the raw selector is
 // JSON.stringify'd so `input[name="q"]` can't break the injected expression with a V8 SyntaxError
@@ -3474,7 +3481,7 @@ async function runInTab(tabId, op, args, ctx) {
     // OS dialog). SW-side CDP op (chrome.debugger is invisible to in-page makeCommand), so
     // it lives in runInTab's dispatch, not the in-page switch.
     // args: {selector, files: [absolute paths]} — the debugger runs on the PAGE's machine,
-    // so paths must resolve THERE (C:\Users\... on Windows, not the Pi's /mnt/... view).
+    // so paths must resolve THERE (<WORKSPACE_DIR> on Windows, not the Pi's /mnt/... view).
     // ATOMIC per-op debugger session: validate -> RemoteObject -> setFileInputFiles ->
     // verify, one attach->cmd->detach (no persistent holds, same lifecycle as focus).
     const sel = args.selector;
@@ -3766,14 +3773,21 @@ async function boot() {
     // move to the "hapiPaused" key, the paused-pill re-arm never fired on ANY later boot.
     // Read the restored map (swPaused) instead.
     for (const tid of Object.keys(saved)) { if (swPaused.has(Number(tid))) bannerArm(Number(tid), "", true).catch(() => {}); }
-    try {
-      // v0.8.9: Chrome's minimum period (30s). The old 60s left a dead window —
-      // Chrome idle-kills an MV3 SW after ~30s of quiet, so a whole minute could
-      // pass before this alarm woke it (the "sw socket flap" of 2026-10-19).
-      chrome.alarms.create("hapi-keepalive", { periodInMinutes: 0.5 });
-    } catch (_) {}
+    // v0.9.116 (agy CRITICAL#1): the keepalive alarm creation that used to live in THIS
+    // branch never ran on offscreen-mode installs — selfReloadCheck (the zero-click
+    // update path) then never fires there. Registration moved to a top-level
+    // unconditional call (see ensureKeepaliveAlarm) so every install self-updates.
   }
 }
+// v0.9.116 (agy CRITICAL#1): register the keepalive alarm on EVERY SW wake,
+// regardless of offscreen mode. alarms.create is idempotent by name.
+// v0.8.9: Chrome's minimum period (30s). The old 60s left a dead window —
+// Chrome idle-kills an MV3 SW after ~30s of quiet, so a whole minute could
+// pass before this alarm woke it (the "sw socket flap" of 2026-10-19).
+function ensureKeepaliveAlarm() {
+  try { chrome.alarms.create("hapi-keepalive", { periodInMinutes: 0.5 }); } catch (_) {}
+}
+ensureKeepaliveAlarm();
 // Run on EVERY service-worker wake (top level executes each fresh SW).
 // v0.9.106 (defect O4): the old `booted` flag was set the INSTANT boot() started, so a second
 // ensureBoot() call returned immediately while hydration was still in flight — an op that
@@ -3944,6 +3958,10 @@ async function selfReloadCheck() {
   if (now - swVerCheckAt < 15000) return;   // keepalive ticks every 30s and Chrome timers can fire a hair EARLY — a 30 s throttle silently swallowed every other tick (learned in e2e S14); 15 s is safely below the period
   swVerCheckAt = now;
   try {
+    // v0.9.116 (agy CRITICAL#1b): the alarm can wake a COLD SW whose sw.attached is
+    // still {} because boot() hydration has not resolved. Racing ahead of it turned a
+    // persisted-attached install into a false "idle" and the reload yanked live tabs.
+    await ensureBoot();
     const cur = chrome.runtime.getManifest().version;
     const r = await fetch(chrome.runtime.getURL("manifest.json") + "?v=" + now, { cache: "no-store" });
     if (!r.ok) return;
@@ -3953,8 +3971,16 @@ async function selfReloadCheck() {
       swLog(`update v${m.version} on disk (running ${cur}) — attached tabs live, deferring reload`);
       return;
     }
-    if (typeof cdpAttached !== "undefined" && cdpAttached.size) {   // transient op attach in flight — never interrupt an op (cdpAttached is the SW's own live-session set; there is no chrome.debugger.getEntries — learned in e2e S14)
+    if (typeof cdpAttached !== "undefined" && cdpAttached.size) {   // transient op attach in flight — never interrupt an op (cdpAttached is the SW's own live CDP-session set; there is no chrome.debugger.getEntries — learned in e2e S14)
       swLog(`update v${m.version} on disk (running ${cur}) — debugger active, deferring reload`);
+      return;
+    }
+    if (sw.chatState && sw.chatState.running) {   // v0.9.116 (external review): mid-turn reload loses the streaming turn + panel context
+      swLog(`update v${m.version} on disk (running ${cur}) — agent turn live, deferring reload`);
+      return;
+    }
+    if (gateQueue.size) {   // v0.9.116 (external review): gates are in-memory — a reload drops the pending approval and orphans the CLI caller
+      swLog(`update v${m.version} on disk (running ${cur}) — approval gate pending, deferring reload`);
       return;
     }
     swLog(`update v${m.version} on disk (running ${cur}) — idle, self-reloading`);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hapi Chrome Bridge",
-  "version": "0.9.115",
+  "version": "0.9.116",
   "description": "Lean agent bridge: attach any tab you choose, let the local Hermes agent read and drive it with TRUSTED input (chrome.debugger, like Claude in Chrome). Token auth, local WebSocket only \u2014 traffic stays on your LAN. No <all_urls>, no third-party code.",
   "minimum_chrome_version": "110",
   "options_page": "options.html",
