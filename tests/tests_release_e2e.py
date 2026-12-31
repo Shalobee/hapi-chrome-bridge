@@ -1805,6 +1805,83 @@ class Suite:
         check("S13 T3 eval op re-arms the pill (v0.9.114 doctrine)",
               poll_until(lambda: pe("!!document.getElementById('__hapi_banner')") is True, 3, 0.2))
 
+    def s14(self):
+        print("\n== S14: self-reload on disk update — synced files apply with zero clicks (v0.9.115) ==")
+        import subprocess
+        h, sw = self.h, self.a.sw
+        ext = ROOT / "extension" / "manifest.json"
+        orig = ext.read_text()
+        newv = "9999.0.0"
+
+        def bridge_log():
+            try:
+                return (SCRATCH / "bridge-events.log").read_text(errors="replace")
+            except Exception:
+                return ""
+
+        def ext_connected_new():
+            return any(newv in ln and "ext_connected" in ln for ln in bridge_log().splitlines())
+
+        try:
+            # Attach FIRST, verify attached, THEN bump — bumping first leaves a
+            # pre-attach idle window where the SW legitimately self-reloads and the
+            # guard leg becomes a race (learned live in S14 run 5).
+            if not sw.attach_tab(self.tab_a) or not poll_until(
+                    lambda: self.tab_a in [x.get("tabId") for x in (h.status().get("tabs") or [])], 6, 0.5):
+                check("S14 setup: tab A attached for the guard leg", False)
+            m = json.loads(orig)
+            m["version"] = newv
+            ext.write_text(json.dumps(m))
+            ok_wait = poll_until(ext_connected_new, 70, 2)
+            check("S14 T1 NO reload while a tab is attached (guard defers)", not ok_wait)
+            log = h.sw_log(sw)   # NOTE: sw_log returns ONE joined string, not a list
+            check("S14 T1 SW logged the defer (not a silent miss)", "deferring reload" in log,
+                  log[-300:])
+            # Idle now -> the next keepalive tick must self-reload. Detach everything,
+            # then the SW reconnects reporting the NEW version. Red at base: base never
+            # reloads on its own, so the reconnect never carries v9999.0.0.
+            # Detach EVERYTHING — via each SW directly. (CLI `detach --tab` would be
+            # refused ambiguous_client with two browsers on the test bridge, which is
+            # exactly why the first S14 run kept deferring.)
+            for swd in [s.sw for s in (self.a, self.b) if s]:
+                att = swd.eval("(async()=>Object.keys(sw.attached).map(Number))()") or []
+                for tid in att:
+                    swd.eval("(async()=>{try{await resolveDetach(%d);await hapiGroupRemove(%d);}"
+                             "catch(_){}return 1;})()" % (tid, tid))
+            time.sleep(6.0)   # let the SW settle post-detach before judging
+            check("S14 setup: all bridge tabs detached for the idle leg",
+                  poll_until(lambda: not (h.status().get("tabs") or []), 15, 1),
+                  str([t.get("tabId") for t in (h.status().get("tabs") or [])])[:150])
+            # Fire the check NOW (forced tick — alarm cadence is pinned by the unit suite
+            # AND by T1's naturally-logged defer above) and capture the decision line in
+            # the SAME eval, because the reload() the decision makes tears the SW down.
+            fired = None
+            for swd in [s.sw for s in (self.a, self.b) if s]:
+                r = swd.eval("(async()=>{try{swVerCheckAt=0;await selfReloadCheck();"
+                             "return sw.log.slice(-3).map(x=>x.msg);}catch(e){return [String(e)];}})()") or []
+                if any("idle, self-reloading" in ln for ln in r):
+                    fired = swd
+            check("S14 T2 idle+drift fires the self-reload decision", fired is not None)
+            # headless quirk (learned live): under --load-extension, runtime.reload()
+            # unregisters the extension until the BROWSER restarts — flag-loaded extensions
+            # are re-added by ExternalExtensionProvider only at startup. Production Chrome
+            # (Load-unpacked + Update button = the same ReloadExtension path) re-registers
+            # instantly — that side is pinned live on the 5080 CRD session, not here.
+            check("S14 T2 reload actually tore the extension down (SW/connection gone)",
+                  poll_until(lambda: not any(newv in ln and "ext_connected" in ln
+                                             for ln in bridge_log().splitlines()), 8, 1))
+            self.a.kill()
+            self.a = Browser("A", CDP_A)   # fresh profile: storage wiped, so re-point it
+            self.a.sw.set_config(BRIDGE_URL, self.bridge.token)
+            check("S14 T2 restarted browser's extension runs the SYNCED version (reconnect)",
+                  poll_until(ext_connected_new, 90, 2))
+            check("S14 T2 restarted SW reports the new version live",
+                  poll_until(lambda: self.a.sw.eval(
+                      "(async()=>chrome.runtime.getManifest().version)()") == newv, 20, 1))
+        finally:
+            ext.write_text(orig)   # disk drift back — self-reload brings the real version back
+            time.sleep(3.0)
+
     def s9(self):
         print("\n== S9: group-churn race — rapid detach/re-attach stays attached (D3 fix pin) ==")
         h, sw = self.h, self.a.sw
@@ -1933,7 +2010,7 @@ def main() -> int:
     try:
         suite.boot()
         for name, fn in (("S0", suite.s0), ("S1", suite.s1), ("S2", suite.s2), ("S3", suite.s3), ("S4", suite.s4),
-                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10), ("S11", suite.s11), ("S12", suite.s12), ("S13", suite.s13)):
+                         ("S5", suite.s5), ("S6", suite.s6), ("S7", suite.s7), ("S8", suite.s8), ("S9", suite.s9), ("S10", suite.s10), ("S11", suite.s11), ("S12", suite.s12), ("S13", suite.s13), ("S14", suite.s14)):
             if suite.want(name) and not FAILS:
                 fn()
             elif FAILS and suite.want(name):

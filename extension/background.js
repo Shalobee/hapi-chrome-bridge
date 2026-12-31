@@ -3931,8 +3931,40 @@ async function reconcileGroupMoves(allTabs) {
   return moved;
 }
 
+// v0.9.115: self-reload on disk update. A sync (push script, Mac auto-updater pulling the
+// GitHub release, or any file copy into the unpacked dir) lands NEW code on disk, but Chrome
+// never hot-swaps an unpacked extension — it just flags "Reload requested". The SW fetches its
+// OWN manifest.json (served live from the unpacked dir, cache-busted) and compares it against
+// the running manifest. On drift it reloads ONLY while fully idle: zero attached tabs AND zero
+// debugger sessions (chrome.debugger.getEntries covers transient in-flight op attaches), so a
+// live agent session is never yanked mid-op — the reload defers to a later keepalive tick.
+let swVerCheckAt = 0;
+async function selfReloadCheck() {
+  const now = Date.now();
+  if (now - swVerCheckAt < 15000) return;   // keepalive ticks every 30s and Chrome timers can fire a hair EARLY — a 30 s throttle silently swallowed every other tick (learned in e2e S14); 15 s is safely below the period
+  swVerCheckAt = now;
+  try {
+    const cur = chrome.runtime.getManifest().version;
+    const r = await fetch(chrome.runtime.getURL("manifest.json") + "?v=" + now, { cache: "no-store" });
+    if (!r.ok) return;
+    const m = await r.json();
+    if (!m.version || m.version === cur) return;
+    if (Object.keys((sw && sw.attached) || {}).length) {
+      swLog(`update v${m.version} on disk (running ${cur}) — attached tabs live, deferring reload`);
+      return;
+    }
+    if (typeof cdpAttached !== "undefined" && cdpAttached.size) {   // transient op attach in flight — never interrupt an op (cdpAttached is the SW's own live-session set; there is no chrome.debugger.getEntries — learned in e2e S14)
+      swLog(`update v${m.version} on disk (running ${cur}) — debugger active, deferring reload`);
+      return;
+    }
+    swLog(`update v${m.version} on disk (running ${cur}) — idle, self-reloading`);
+    chrome.runtime.reload();
+  } catch (e) { swLog("version check failed: " + String((e && e.message) || e)); }
+}
+
 let lastAlarmLogAt = 0;   // v0.9.65 C Bug 6: keepalive ticks every 30s used to flood the SW log ring (measured live: 15/15 entries "alarm fired" in 420s) — rate-limit the tick signal
 chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === "hapi-keepalive") selfReloadCheck();   // v0.9.115: before the offscreen gate — every install applies synced files
   if (a.name === "hapi_badge_clear") {
     // Phase 4 slice E v2: unconditional — also clears a badge left stale by an SW restart.
     // v1: the AUTO-ERROR badge REUSES this same 60 s alarm (no new alarm name) — the

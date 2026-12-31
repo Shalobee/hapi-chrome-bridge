@@ -22,13 +22,6 @@ VISUAL_PLAN.md
 .hapi_gateway_sids.json
 .hapi_tasks.json
 
-# public-import exclusions (personal/ops content must never be staged)
-BRIEFING_*.md
-REVIEW_*.md
-ARCH_agy*
-ARCH_claude*
-.hermes/
-.gemini/
-HANDOFF.md
-hf_reauth.py
-*_PLAN.md
+# release artifacts (live on GitHub releases + Drive; never in-tree)
+dist/
+*.bundle
