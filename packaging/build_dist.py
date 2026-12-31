@@ -19,6 +19,7 @@ FILES = [
     "AGENTS.md",
     "docs/AI_INSTALL_PROMPT.md",
     "packaging/hapi-bridge.service", "scripts/install_bridge.sh",
+    "scripts/mac_autoupdate.sh", "scripts/com.hapi.bridge.autoupdate.plist", "scripts/sync_extension_5080.sh",
     "tests/tests_chat_relay.py", "fake_hermes.py", "fake_claude.py", "fake_agy.py", "fake_opencode.py", "selftest.py", "tests/tests_gate.js",
     "bridge/server.py", "bridge/turns.py", "bridge/gateway_turn_runner.py",
     "bridge/opencode_turn_runner.py", "bridge/claude_turn_runner.py", "bridge/antigravity_turn_runner.py", "bridge/hermes_interrupt.py", "bridge/hapi_cli.py",
@@ -40,6 +41,7 @@ FILES = [
     "tests/tests_holds.js", "tests/tests_offscreen.js", "tests/tests_offparity_bg.js",
     "tests/tests_typecap.py", "tests/tests_typecancel.js", "tests/tests_release_e2e.py",
     "tests/tests_retry_timeout.py", "tests/tests_mcp_stdio.py", "tests/tests_group_churn.js",
+    "tests/tests_selfreload.js", "tests/tests_tt_presence.py", "tests/tests_cloud_models.py",
     "bridge/backends/hermes.yaml", "bridge/backends/opencode.yaml", "bridge/backends/claude.yaml", "bridge/backends/gemini.yaml", "bridge/backends/README.md",
 ]
 
@@ -60,7 +62,7 @@ for y in ("bridge/backends/hermes.yaml", "bridge/backends/opencode.yaml"):
     p = DIST / y
     t = p.read_text()
     t = t.replace('INFERNIX-HOST', 'YOUR-LM-STUDIO-IP')
-    t = t.replace('YOUR-LM-STUDIO-IP-2', 'YOUR-LM-STUDIO-IP-2')
+    t = t.replace('192.168.0.108', 'YOUR-LM-STUDIO-IP-2')
     t = t.replace('"LM Studio (.102)"', '"LM Studio (box 1)"')
     t = t.replace('"LM Studio 2 (MacBook)"', '"LM Studio (box 2)"')
     p.write_text(t)

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# sync_extension_5080.sh — push the canonical extension/ to the 5080 box (the user-PC) load path.
-# The 5080 (GPU-BOX-HOST, kids VLAN) runs Chrome with the Hapi extension unpacked at
+# sync_extension_5080.sh — push the canonical extension/ to a second Windows box's load path.
+# That box runs Chrome with the Hapi extension unpacked at
 #   C:\AIprojects\Chrome extension\extension\
 # This script mirrors canonical extension/ there and md5-verifies the two hot files.
-# After running, Chrome needs a ↻ on chrome://extensions for the new code to go live.
+# Target is env-supplied (no LAN topology in shipped packages):
+#   HAPI_5080_HOST=user@that-box-ip bash scripts/sync_extension_5080.sh
+# Since v0.9.115 no ↻ is needed — the running SW self-reloads onto synced files when idle.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-HOST="the user@GPU-BOX-HOST"
+HOST="${HAPI_5080_HOST:?set HAPI_5080_HOST=user@box-ip to the target Windows box}"
 DEST="C:/AIprojects/Chrome extension/extension"
 ssh -o BatchMode=yes "$HOST" "if not exist \"${DEST//\//\\}\" mkdir \"${DEST//\//\\}\" && mkdir \"${DEST//\//\\}\\icons\" 2>nul"
 scp -q "$REPO"/extension/*.js "$REPO"/extension/*.html "$REPO"/extension/manifest.json "$HOST:$DEST/"
