@@ -561,6 +561,7 @@ class Bridge:
         # popped on cli disconnect / orphan sweep).
         self.rid_op: dict[str, str] = {}
         self.panel_by_ws: dict = {}   # v0.9.103: panel socket -> owning client id ("setup" for the setup token) — revoke closes owned panels
+        self.panel_sockets: dict = {}  # v0.9.117: ALL live panel sockets (ws -> connected_at); panel_ws stays the LATEST for legacy single-panel consumers (coexistence instead of the 4000 eviction war)
         # M2c (ARCHITECTURE_MULTIBROWSER.md "Addressing", eval-handles bullet):
         # async-eval handle -> the BROWSER RECORD key that created/refreshed it. Stamped
         # bridge-side when an eval result carries a handle (zero SW change), so at N>=2 a
@@ -844,7 +845,7 @@ class Bridge:
         provable in bridge-events.log; known kinds also reach the panel as live frames."""
         self._ev(f"backend_{kind}", **{k: str(v)[:200] for k, v in kw.items()})
         if kind == "model_loading":   # LM Studio auto-load in flight → panel shows "loading…" instead of a dead wait
-            await self._ext_send({"t": "chat_model_loading", "session": kw.get("session", ""),
+            await self._ext_send_all({"t": "chat_model_loading", "session": kw.get("session", ""),
                                   "model": str(kw.get("model") or "")})
 
     # ---------------- onboarding / pairing (v0.9.90) ----------------
@@ -1013,11 +1014,12 @@ class Bridge:
             # v0.9.9: the side panel page's own socket — outbound control frames only
             # (chat / chat_stop). Display still flows via the SW; this channel exists so a
             # throttled SW can never swallow a stop click again.
-            if self.panel_ws is not None and self.panel_ws is not ws:
-                try:
-                    await self.panel_ws.close(4000, _close_reason("replaced by newer panel"))
-                except Exception:
-                    pass
+            # v0.9.117 (panel life-support): panels COEXIST. The single global slot + the
+            # panel's unconditional 1s reconnect meant two open panels evicted each other
+            # every ~second (close 4000 war, reproduced live 2026-12-31). Every panel
+            # connection is kept; the latest still owns the legacy panel_ws slot for
+            # single-panel consumers (status panel_idle_s, kick semantics).
+            self.panel_sockets[ws] = time.time()
             self.panel_last_seen = None
             self.panel_ws = ws
             # v0.9.103 security review: remember WHICH credential authenticated this panel.
@@ -1299,6 +1301,14 @@ class Bridge:
                 self.cli_sockets.discard(ws)
                 log.info("cli disconnected")
                 self._ev("cli_disconnected")
+            # v0.9.117: multi-panel bookkeeping — drop from the set; if the slot holder
+            # left, promote the most recent surviving panel so consumers recover instantly.
+            self.panel_sockets.pop(ws, None)
+            if self.panel_ws is ws:
+                self.panel_ws = None
+                for cand, ts in sorted(self.panel_sockets.items(), key=lambda kv: kv[1], reverse=True):
+                    self.panel_ws = cand
+                    break
             _prec = self._rec_holding_ws("panel_ws", ws)
             if _prec is not None:
                 _prec.panel_ws = None
@@ -1395,6 +1405,7 @@ class Bridge:
                 except Exception:
                     pass
                 self.panel_by_ws.pop(_pw, None)
+                self.panel_sockets.pop(_pw, None)   # v0.9.117: multi-panel bookkeeping on revoke
                 log.info("revoked client %s: owned panel socket closed", cid or label)
         rec = self.ext_clients.get(cid) if cid else None
         if rec is None and label:
@@ -2011,7 +2022,7 @@ class Bridge:
                 # display-blind direct channel — same routing as every other display frame.
                 ag = str(msg.get("agent") or "").strip().lower()[:32]
                 if ag not in self.backends:
-                    await self._ext_send({"t": "chat_default_set", "ok": False, "agent": self.default_agent,
+                    await self._ext_send_all({"t": "chat_default_set", "ok": False, "agent": self.default_agent,
                                           "error": f"unknown agent {ag!r} — loaded: {', '.join(sorted(self.backends))}"})
                     return
                 if ag != self.default_agent:
@@ -2020,7 +2031,7 @@ class Bridge:
                     d = load_defaults(); d["default_agent"] = ag; save_defaults(d)
                     log.info("panel sets default agent %s → %s", old, ag)
                     self._ev("default_agent_set", from_agent=old, to_agent=ag)
-                await self._ext_send({"t": "chat_default_set", "ok": True, "agent": ag})
+                await self._ext_send_all({"t": "chat_default_set", "ok": True, "agent": ag})
             elif t == "chat_rename":
                 old = str(msg.get("session") or "").strip()
                 new = str(msg.get("title") or "")
@@ -2581,6 +2592,29 @@ class Bridge:
             self._ev("ext_send_error", error=str(e)[:200])
             return False
 
+    async def _ext_send_all(self, frame: dict) -> bool:
+        """v0.9.117 (panel life-support): CHAT/display frames fan out to EVERY connected
+        browser socket — each SW relays them to its own panel, so a panel in a non-primary
+        browser is no longer blind (kaomoji incident 2026-12-31: every chat frame rode the
+        primary record's socket only, and panels in other browsers silently received
+        nothing). Per-op/ack traffic keeps _ext_send (primary). Returns True if at least
+        one socket got the frame."""
+        targets = list(self._ext_by_ws)
+        _p = self.ext_ws
+        if _p is not None and not any(_p is w for w in targets):
+            targets.append(_p)
+        if not targets:
+            return False
+        data = json.dumps(frame)
+        sent = False
+        for w in targets:
+            try:
+                await w.send(data)
+                sent = True
+            except Exception:
+                pass
+        return sent
+
     async def _stop_ack(self, ws, session: str, killed: bool) -> None:
         """v0.9.109 P-B: every chat_stop gets an answer. The ack rides BOTH the requesting
         socket (the panel's own control WS — chat_stop_ack is answered STRAIGHT to the panel,
@@ -2594,7 +2628,7 @@ class Bridge:
                 await ws.send(frame)
             except Exception:
                 pass   # requesting socket died mid-frame — the ext copy below still rides
-        await self._ext_send({"t": "chat_stop_ack", "session": session, "killed": killed})
+        await self._ext_send_all({"t": "chat_stop_ack", "session": session, "killed": killed})
 
     async def _send_reply(self, ws, session: str, delta: str, done: bool = False,
                           full: str | None = None, error: str | None = None,
@@ -2606,7 +2640,7 @@ class Bridge:
             frame["error"] = error
         if stopped:
             frame["stopped"] = True   # v0.9.5: user hit ⏹ (or steered) — panel marks the bubble, not an error
-        sent = await self._ext_send(frame)
+        sent = await self._ext_send_all(frame)
         if done and not sent:
             # v0.9.7: socket died exactly at turn-end — keep the authoritative frame for replay.
             self.pending_done = {"session": session, "frame": frame, "ts": time.time()}
@@ -2618,7 +2652,7 @@ class Bridge:
                  "frames": be.frames, "interval_ms": be.frame_tick_ms}
         if tool:
             frame["tool"] = tool
-        await self._ext_send(frame)
+        await self._ext_send_all(frame)
 
     async def _kill_turn(self, name: str) -> bool:
         """v0.9.5 stop/steer: SIGTERM the turn's WHOLE process group — hermes AND any
@@ -2749,7 +2783,7 @@ class Bridge:
         if prep:   # error string → abort before spawning anything
             self._ev("chat_turn_aborted", session=name, reason=str(prep)[:200])
             await self._send_reply(ws, name, f"model not ready: {prep}", done=True, error=str(prep))
-            await self._ext_send({"t": "chat_state", "running": False, "session": name})
+            await self._ext_send_all({"t": "chat_state", "running": False, "session": name})
             return
         cmd = self._be(name).build_command(name, prompt, model=model)   # Phase 6: agent-specific argv lives in the backend (v0.9.32: + optional -m/--provider pick; v0.9.45: per-task routing)
         if model:
@@ -2768,11 +2802,11 @@ class Bridge:
                 env=self._be(name).spawn_env(name), start_new_session=True)   # v0.9.5: own process group -> stop/steer kills agent + in-flight hapi_cli children together
         except Exception as e:
             await self._send_reply(ws, name, f"failed to start agent: {e}", done=True, error=str(e))
-            await self._ext_send({"t": "chat_state", "running": False, "session": name})
+            await self._ext_send_all({"t": "chat_state", "running": False, "session": name})
             return
         self.chat_procs[name] = proc   # v0.9.5: stop/steer target — registered BEFORE the running announcement below (v0.9.56 race fix): a stop triggered by that frame can no longer land in the spawn window and silently no-op with killed:false / "no running chat turn"
         # v0.9.12: turn state → SW badge + popup STOP button (stop path that survives a frozen panel page).
-        await self._ext_send({"t": "chat_state", "running": True, "session": name})
+        await self._ext_send_all({"t": "chat_state", "running": True, "session": name})
 
         err_tail = bytearray()          # v0.9.42: bounded stderr capture (last 2KB) — a chatty agent must never OOM the bridge, and an un-drained PIPE would deadlock it
         async def _drain_err():
@@ -2793,10 +2827,10 @@ class Bridge:
             if kind == "status":
                 await self._send_status(ws, name, kw["phase"], tool=kw.get("tool"))
             elif kind == "tool_start":
-                await self._ext_send({"t": "chat_tool", "session": name, "kind": "start",
+                await self._ext_send_all({"t": "chat_tool", "session": name, "kind": "start",
                                       "tool": kw.get("tool"), "brief": kw.get("brief", "")})
             elif kind == "tool_done":
-                await self._ext_send({"t": "chat_tool", "session": name, "kind": "done",
+                await self._ext_send_all({"t": "chat_tool", "session": name, "kind": "done",
                                       "tool": kw.get("tool"), "duration_ms": kw.get("duration_ms"),
                                       "is_error": kw["is_error"], "output": str(kw.get("output") or "")[:200]})
             elif kind == "text":
@@ -2808,7 +2842,7 @@ class Bridge:
                 # 2026-12-27 incident; the panel must SAY so.
                 self._ev("chat_model_lock_failed", session=name,
                          model=str(kw.get("model") or "")[:200], detail=str(kw.get("detail") or "")[:200])
-                await self._ext_send({"t": "chat_model_lock_failed", "session": name,
+                await self._ext_send_all({"t": "chat_model_lock_failed", "session": name,
                                       "model": str(kw.get("model") or ""), "detail": str(kw.get("detail") or "")})
             elif kind == "model_applied":
                 # v0.9.110: model the gateway session actually holds after the lock. Additive:
@@ -2819,7 +2853,7 @@ class Bridge:
                 prov = str((model or {}).get("provider") or "").strip()
                 bare = applied[len(prov) + 1:] if prov and applied.startswith(prov + "/") else applied
                 if applied and picked_id and bare != picked_id and applied != picked_id:
-                    await self._ext_send({"t": "chat_model_applied", "session": name, "model": applied,
+                    await self._ext_send_all({"t": "chat_model_applied", "session": name, "model": applied,
                                           "picked": (prov + "/" + picked_id) if prov else picked_id})
 
         try:
@@ -2841,7 +2875,7 @@ class Bridge:
             # v0.9.2: turn over -> free every tab this task was driving (checkout release).
             self._release_task_leases(name)
             self.chat_procs.pop(name, None)   # v0.9.5: no longer a stop target
-            await self._ext_send({"t": "chat_state", "running": False, "session": name})   # v0.9.12: badge off + popup STOP hides
+            await self._ext_send_all({"t": "chat_state", "running": False, "session": name})   # v0.9.12: badge off + popup STOP hides
         # v0.9.1: no abort on ext disconnect — sends resolve the CURRENT socket at
         # send time (_ext_send), so a mid-turn SW reconnect just resumes streaming.
         # Frames are dropped while offline; the done frame's `full` text repairs it.

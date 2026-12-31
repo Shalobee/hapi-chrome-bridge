@@ -1701,6 +1701,18 @@ function onBridgeFrame(m) {
   // Learn the resolved task name for new tasks (bridge names them from msg 1).
   if (!currentTask && m.session) { currentTask = m.session; updateTaskLabel(); saveLastTask(currentTask); }
 
+  // v0.9.117 (fan-out safety): the bridge now mirrors EVERY session's chat frames to
+  // EVERY connected browser (each browser's SW relays to its own panel — before this,
+  // frames only reached the primary browser and second-browser panels were blind).
+  // In exchange a panel renders ONLY its own session's frames; draft state (no
+  // currentTask) accepts any — that is how a brand-new task names itself back into
+  // the panel that started it. The filter sits ABOVE the watchdog feed on purpose:
+  // another session's chatter must not mask a dead turn of ours.
+  if ((m.t === "chat_status" || m.t === "chat_reply" || m.t === "chat_tool" ||
+       m.t === "chat_state" || m.t === "chat_model_loading" || m.t === "chat_model_lock_failed" ||
+       m.t === "chat_model_applied" || m.t === "chat_stop_ack") &&
+      m.session && currentTask && m.session !== currentTask) return;
+
   // Watchdog feed: any live frame proves the bridge is still talking.
   if (m.t === "chat_status" || m.t === "chat_reply" || m.t === "chat_tool" || m.t === "chat_model_loading"
       || m.t === "chat_model_lock_failed" || m.t === "chat_model_applied") { lastFrameAt = Date.now();   // v0.9.34 M3: a long auto-load must not trip the dead-turn watchdog
@@ -2001,16 +2013,10 @@ $("cwd_in").addEventListener("keydown", (e) => {
   await loadAgentIdentity();   // v0.9.29: group label → chat attribution name (before history renders); v0.9.46: + per-agent labels
   await loadShortcuts();   // Phase 5 slice D: saved shortcuts for / invocation
   await loadModelSel();    // v0.9.32: restore the model pick
-  const last = await loadLastTask();   // v0.9.73: restore the task BEFORE the catalog request so catalogAgent() can use the current task's stamp
-  if (last) {
-    // v0.9.74 lockout: route the RESTORE through the same decision — a persisted pick that doesn't
-    // match the last task's stamp lands on a fresh draft, not on the foreign task. (This line runs
-    // directly, NOT via switchTask, so it needs its own check; the chat_tasks convergence is the
-    // backstop for the ordering where stamps arrive after this line.)
-    const tt = taskList.find((x) => x.title === last);
-    if (lockoutLeaveTask(tt && tt.agent, agentPick)) switchTask("");
-    else { currentTask = last; updateTaskLabel(); requestHistory(last); }
-  }
+  // v0.9.117 (panel session model, user-confirmed): a fresh panel starts its OWN session
+  // (draft). It no longer auto-adopts hapi_last_task — with fan-out every session is
+  // visible in every browser, and auto-adopt meant a second panel silently hijacked the
+  // first one's conversation. Joining an existing session is an explicit task-list attach.
   await loadCatalogCache();// v0.9.32 polish: cached catalog → chip label instant (no fetch wait)
   await loadModelShortlist();   // v0.9.33 M2: restore the shortlist before first picker render
   requestCatalog(false);   // fresh enough (incl. cache) → no round-trip; otherwise refresh in background

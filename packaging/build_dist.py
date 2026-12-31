@@ -29,8 +29,8 @@ FILES = [
     # inventory sweep 2026-12-28: suites that accumulated but silently never shipped (the known pitfall)
     "tests/tests_badge.js", "tests/tests_catalog_guard.py", "tests/tests_cdp_deadline.js",
     "tests/tests_cursorctl.js", "tests/tests_live_smoke.py", "tests/tests_multicli.py", "tests/tests_options_keepalive.js",
-    "tests/tests_panel_picker.js", "tests/tests_panel_effort.js", "tests/tests_reconcile.js", "tests/tests_swheal.js", "tests/tests_wrap.js",
-    "tests/tests_pairing.py",
+    "tests/tests_panel_picker.js", "tests/tests_panel_effort.js", "tests/tests_panel_sessions.js", "tests/tests_reconcile.js", "tests/tests_swheal.js", "tests/tests_wrap.js",
+    "tests/tests_pairing.py", "tests/tests_panel_fanout.py",
     "tests/tests_m0_inflight.py",
     "tests/tests_m1_records.py",
     "tests/tests_m1_legacy_revoke.py",
@@ -62,7 +62,7 @@ for y in ("bridge/backends/hermes.yaml", "bridge/backends/opencode.yaml"):
     p = DIST / y
     t = p.read_text()
     t = t.replace('INFERNIX-HOST', 'YOUR-LM-STUDIO-IP')
-    t = t.replace('192.168.0.108', 'YOUR-LM-STUDIO-IP-2')
+    t = t.replace('YOUR-LM-STUDIO-IP-3', 'YOUR-LM-STUDIO-IP-2')
     t = t.replace('"LM Studio (.102)"', '"LM Studio (box 1)"')
     t = t.replace('"LM Studio 2 (MacBook)"', '"LM Studio (box 2)"')
     p.write_text(t)

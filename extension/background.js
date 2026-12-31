@@ -92,9 +92,16 @@ function swLog(msg) {
 // attach/detach, broadcast to the side panel as {t:"hapi_event", e}. In-memory:
 // an SW restart resets it (the panel re-pulls whatever exists on open).
 const JOURNAL_CAP = 200;
+let lastOpWriteAt = 0;   // v0.9.117: throttled writer for the hapi_last_op activity clock (self-reload idle guard)
 const VISUAL_OPS = new Set(["click", "click_xy", "click_and_verify", "dom_click", "drag", "type", "type_in", "type_focused", "form_fill", "press"]);   // v0.9.111 R3: ops with a visible-identity decision worth logging
 function journalOp(entry) {
   const e = Object.assign({ ts: Date.now() }, entry);
+  // v0.9.117: every op + attach/detach completion stamps the persisted activity clock
+  // the self-reload idle guard reads. Throttled to one storage write per 30s (op volume).
+  if (e.ts - lastOpWriteAt > 30000) {
+    lastOpWriteAt = e.ts;
+    try { chrome.storage.local.set({ hapi_last_op: e.ts }).catch(() => {}); } catch (_) {}
+  }
   sw.journal.push(e);
   if (sw.journal.length > JOURNAL_CAP) sw.journal.shift();
   // No receiver (panel closed) → the promise rejects; swallow it.
@@ -1141,6 +1148,9 @@ async function swStatus() {
 // attached list itself (only attached tabs are driven).
 
 async function resolveAttach(tabId, meta, agentHint) {
+  // v0.9.117: attaching IS activity — stamp immediately (unthrottled; attaches are rare)
+  // so a just-attached tab always defers its browser's self-reload.
+  try { chrome.storage.local.set({ hapi_last_op: Date.now() }).catch(() => {}); } catch (_) {}
   if (HAS_OFFSCREEN) {
     // v0.9.104 parity (defects F2/F3): the offscreen doc owns the SOCKET, not the
     // bookkeeping. The SW now keeps its own attach-registry mirror (sw.attached +
@@ -3481,7 +3491,7 @@ async function runInTab(tabId, op, args, ctx) {
     // OS dialog). SW-side CDP op (chrome.debugger is invisible to in-page makeCommand), so
     // it lives in runInTab's dispatch, not the in-page switch.
     // args: {selector, files: [absolute paths]} — the debugger runs on the PAGE's machine,
-    // so paths must resolve THERE (<WORKSPACE_DIR> on Windows, not the Pi's /mnt/... view).
+    // so paths must resolve THERE (C:\Users\... on Windows, not the Pi's /mnt/... view).
     // ATOMIC per-op debugger session: validate -> RemoteObject -> setFileInputFiles ->
     // verify, one attach->cmd->detach (no persistent holds, same lifecycle as focus).
     const sel = args.selector;
@@ -3953,6 +3963,7 @@ async function reconcileGroupMoves(allTabs) {
 // debugger sessions (chrome.debugger.getEntries covers transient in-flight op attaches), so a
 // live agent session is never yanked mid-op — the reload defers to a later keepalive tick.
 let swVerCheckAt = 0;
+const ATTACHED_IDLE_MS = 5 * 60 * 1000;   // v0.9.117: attached tab counts as idle (re-usable for reload) after 5m without op/attach activity
 async function selfReloadCheck() {
   const now = Date.now();
   if (now - swVerCheckAt < 15000) return;   // keepalive ticks every 30s and Chrome timers can fire a hair EARLY — a 30 s throttle silently swallowed every other tick (learned in e2e S14); 15 s is safely below the period
@@ -3967,9 +3978,22 @@ async function selfReloadCheck() {
     if (!r.ok) return;
     const m = await r.json();
     if (!m.version || m.version === cur) return;
-    if (Object.keys((sw && sw.attached) || {}).length) {
-      swLog(`update v${m.version} on disk (running ${cur}) — attached tabs live, deferring reload`);
-      return;
+    // v0.9.117 (fleet zero-click completion): a PERSISTENT attach must not defer updates
+    // forever — an attached-but-idle browser would sit on an old version for weeks (proved
+    // live 2026-12-31: the fleet only self-updated after a MANUAL detach). reload() does NOT
+    // reload the user's tabs: only the extension's own state resets, boot() re-hydrates
+    // sw.attached from storage, and CDP re-attaches per-op (holds.js lifecycle). So attached
+    // tabs defer only while they show RECENT ACTIVITY (hapi_last_op stamped by journalOp +
+    // resolveAttach): a live session is still never yanked, but idleness releases the block.
+    const nAtt = Object.keys((sw && sw.attached) || {}).length;
+    if (nAtt) {
+      const st = await chrome.storage.local.get("hapi_last_op");
+      const last = (st && st.hapi_last_op) || 0;
+      if (now - last < ATTACHED_IDLE_MS) {
+        swLog(`update v${m.version} on disk (running ${cur}) — ${nAtt} attached tab(s) active ${Math.max(0, Math.round((now - last) / 1000))}s ago, deferring reload`);
+        return;
+      }
+      swLog(`update v${m.version} on disk (running ${cur}) — ${nAtt} attached but idle ${Math.round((now - Math.max(last, 1)) / 60000)}m`);
     }
     if (typeof cdpAttached !== "undefined" && cdpAttached.size) {   // transient op attach in flight — never interrupt an op (cdpAttached is the SW's own live CDP-session set; there is no chrome.debugger.getEntries — learned in e2e S14)
       swLog(`update v${m.version} on disk (running ${cur}) — debugger active, deferring reload`);
